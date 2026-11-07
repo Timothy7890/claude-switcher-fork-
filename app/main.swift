@@ -23,7 +23,7 @@ final class VM: ObservableObject {
         CheckRow(name: "IP 与上次一致", icon: "checkmark.seal"),
         CheckRow(name: "时区(纽约)", icon: "clock"),
         CheckRow(name: "地区(美国)", icon: "flag"),
-        CheckRow(name: "IPv6 关闭", icon: "6.circle"),
+        CheckRow(name: "IPv6 外网检测", icon: "6.circle"),
         CheckRow(name: "DNS 走隧道", icon: "magnifyingglass"),
         CheckRow(name: "WebRTC", icon: "eye.slash"),
         CheckRow(name: "保镖在线", icon: "hand.raised"),
@@ -43,7 +43,7 @@ final class VM: ObservableObject {
             let tmp = "/tmp/switcher-out-\(UUID().uuidString).txt"
             FileManager.default.createFile(atPath: tmp, contents: nil)
             let p = Process()
-            p.launchPath = "/bin/bash"
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
             p.arguments = [self.core] + args
             if let fh = try? FileHandle(forWritingTo: URL(fileURLWithPath: tmp)) {
                 p.standardOutput = fh
@@ -54,7 +54,10 @@ final class VM: ObservableObject {
                 if p.isRunning { timedOut = true; p.terminate() }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
-            do { try p.launch() } catch {
+            do { try p.run() } catch {
+                watchdog.cancel()
+                if let fh = p.standardOutput as? FileHandle { try? fh.close() }
+                try? FileManager.default.removeItem(atPath: tmp)
                 DispatchQueue.main.async { done("FAIL:无法启动脚本 \(error.localizedDescription)") }
                 return
             }
@@ -93,7 +96,7 @@ final class VM: ObservableObject {
             let keyMap: [String: String] = [
                 "代理内核": "代理内核", "TUN网卡": "TUN 网卡", "出口IP": "出口 IP",
                 "IP一致": "IP 与上次一致", "时区": "时区(纽约)", "地区": "地区(美国)",
-                "IPv6": "IPv6 关闭", "DNS": "DNS 走隧道", "WebRTC": "WebRTC",
+                "IPv6": "IPv6 外网检测", "DNS": "DNS 走隧道", "WebRTC": "WebRTC",
                 "保镖": "保镖在线", "规则置顶": "规则置顶",
             ]
             for line in out.split(separator: "\n") {

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Claude 账号切换器 - 核心脚本 (通用版)
-# 用法: claude-switch.sh check | status | switch A|B | checkdetail | fix | set-region | update [--auto] | diagnose-proxy
+# 用法: claude-switch.sh check | status | switch A|B | checkdetail | check-ipv6 | fix | set-region | update [--auto] | diagnose-proxy
 set -u
 export LC_ALL=en_US.UTF-8
 
@@ -138,6 +138,90 @@ def main(argv=None, environ=None):
 if __name__ == "__main__":
     raise SystemExit(main())
 PY_PROXY_DIAGNOSE
+fi
+
+# IPv4 对照 + IPv6 TLS 连通性;固定 IP,不受 DNS/fake-IP 或 HTTP 代理变量影响。
+# TUN 可能先接受 TCP 再拒绝转发,必须验证远端 TLS 握手,不能仅凭 connect() 成功。
+# 保留系统路由/TUN;不发送账号数据、不输出本机地址。
+ipv6_check() {
+    local result rc
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo 'IPv6=fail:检测不确定(python3不可用)'
+        return 2
+    fi
+    result=$(python3 - <<'PY_IPV6_CHECK'
+import concurrent.futures
+import errno
+import socket
+import ssl
+import sys
+import time
+
+# Cloudflare / Google Public DNS 官方公布的双栈地址,均提供 TCP 443 服务。
+TARGETS = (
+    ("one.one.one.one", "1.1.1.1", "2606:4700:4700::1111"),
+    ("dns.google", "8.8.8.8", "2001:4860:4860::8888"),
+)
+UNREACHABLE = {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL,
+               errno.ETIMEDOUT, errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT,
+               errno.ECONNRESET, errno.ECONNABORTED}
+
+
+def probe(context, family, host, address):
+    deadline = time.monotonic() + 5
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as connection:
+            connection.settimeout(max(0.001, deadline - time.monotonic()))
+            connection.connect((address, 443))
+            with context.wrap_socket(connection, server_hostname=host,
+                                     do_handshake_on_connect=False) as secure:
+                secure.settimeout(max(0.001, deadline - time.monotonic()))
+                secure.do_handshake()
+        return "reachable"
+    except ssl.SSLCertVerificationError:
+        return "unknown"
+    except (ssl.SSLEOFError, ssl.SSLZeroReturnError):
+        # 未完成握手就断开:如 TUN 接受了本地 TCP,但上游不可达。
+        return "unreachable"
+    except ssl.SSLError:
+        return "unknown"
+    except socket.timeout:
+        return "unreachable"
+    except OSError as error:
+        # 拒绝连接/权限错误等并不能证明没有 IPv6,保持不确定。
+        return "unreachable" if error.errno in UNREACHABLE else "unknown"
+
+
+try:
+    context = ssl.create_default_context()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        ipv4 = [pool.submit(probe, context, socket.AF_INET, host, ip4) for host, ip4, ip6 in TARGETS]
+        ipv6 = [pool.submit(probe, context, socket.AF_INET6, host, ip6) for host, ip4, ip6 in TARGETS]
+        v4 = [item.result() for item in ipv4]
+        v6 = [item.result() for item in ipv6]
+    if "reachable" in v6:
+        print("IPv6=fail:检测到IPv6外网连接(TLS已验证,不符合仅IPv4标准)")
+        sys.exit(1)
+    if all(item == "reachable" for item in v4) and all(item == "unreachable" for item in v6):
+        print("IPv6=ok:IPv4 TLS对照正常,未检测到可用IPv6 TLS连接")
+        sys.exit(0)
+except Exception:
+    pass
+print("IPv6=fail:检测不确定(IPv4对照失败或探测异常),请检查网络后重试")
+sys.exit(2)
+PY_IPV6_CHECK
+    )
+    rc=$?
+    case "$rc:$result" in
+        0:IPv6=ok:*|1:IPv6=fail:*|2:IPv6=fail:*) echo "$result"; return "$rc" ;;
+        *) echo 'IPv6=fail:检测不确定(探测程序异常)'; return 2 ;;
+    esac
+}
+
+# 独立只读入口,供安装器及排障使用;不创建账号状态。
+if [ "${1:-}" = "check-ipv6" ]; then
+    ipv6_check
+    exit $?
 fi
 
 # ============ 安装时可配置项(安装程序会自动改写) ============
@@ -280,8 +364,7 @@ check() {
     locale=$(defaults read -g AppleLocale 2>/dev/null)
     [ "$locale" = "$LOCALE_TARGET" ] || fails="$fails;地区异常($locale)"
 
-    v6=$(networksetup -getinfo Wi-Fi 2>/dev/null | grep -i '^IPv6:')
-    echo "$v6" | grep -qi 'off' || fails="$fails;IPv6未关闭"
+    v6=$(ipv6_check) || fails="$fails;${v6#IPv6=fail:}"
 
     dnsip=$(dig +short +time=3 +tries=1 claude.ai 2>/dev/null | head -1)
     case "$dnsip" in
@@ -372,8 +455,7 @@ checkdetail() {
     if [ "$tz" = "/var/db/timezone/zoneinfo/$TZ_TARGET" ]; then echo '时区=ok'; else echo "时区=fail:$tz"; fi
     locale=$(defaults read -g AppleLocale 2>/dev/null)
     if [ "$locale" = "$LOCALE_TARGET" ]; then echo '地区=ok'; else echo "地区=fail:$locale"; fi
-    v6=$(networksetup -getinfo Wi-Fi 2>/dev/null | grep -i '^IPv6:')
-    if echo "$v6" | grep -qi 'off'; then echo 'IPv6=ok:已关闭'; else echo 'IPv6=fail:未关闭'; fi
+    ipv6_check
     dnsip=$(dig +short +time=3 +tries=1 claude.ai 2>/dev/null | head -1)
     case "$dnsip" in
         198.18.*) echo 'DNS=ok:走隧道' ;;
@@ -593,10 +675,14 @@ fix() {
 
     # B. 时区/IPv6/DNS缓存/保镖(需管理员权限,会弹一次密码框)
     tz=$(readlink /etc/localtime 2>/dev/null)
-    v6=$(networksetup -getinfo Wi-Fi 2>/dev/null | grep -i '^IPv6:')
+    v6=$(ipv6_check); v6rc=$?
     adminCmds=""
     [ "$tz" != "/var/db/timezone/zoneinfo/$TZ_TARGET" ] && adminCmds="${adminCmds}/usr/sbin/systemsetup -settimezone $TZ_TARGET; "
-    echo "$v6" | grep -qi 'off' || adminCmds="${adminCmds}networksetup -setv6off Wi-Fi; "
+    case "$v6rc" in
+        0) echo "FIX:${v6#IPv6=ok:},保留IPv6设置" ;;
+        1) adminCmds="${adminCmds}networksetup -setv6off Wi-Fi; " ;;
+        *) echo "FIX:${v6#IPv6=fail:};暂不修改IPv6设置" ;;
+    esac
     if ! launchctl print system/local.claude-bodyguard >/dev/null 2>&1; then
         adminCmds="${adminCmds}cp $HOME/.local/bin/local.claude-bodyguard.plist /Library/LaunchDaemons/ && chown root:wheel /Library/LaunchDaemons/local.claude-bodyguard.plist && launchctl bootstrap system /Library/LaunchDaemons/local.claude-bodyguard.plist; "
     fi
@@ -612,7 +698,7 @@ ASEOF
             echo "FIX:时区/IPv6/保镖 ✗(取消或失败)"
         fi
     else
-        echo "FIX:时区/IPv6/保镖 无需修复 ✓"
+        echo "FIX:无需修改时区/保镖或Wi-Fi IPv6设置"
     fi
 
     # B3. Claude 客户端单独设英文(用户级,无需密码;系统首选语言已是英文则跳过)
@@ -660,6 +746,8 @@ ASEOF
     else
         echo "FIX:出口IP ✗ (${ip:-无}/${loc:-未知},期望$COUNTRY_TARGET) — 可能是节点故障,请到 $(proxy_name) 里换条线路"
     fi
+    v6=$(ipv6_check)
+    echo "FIX:$v6"
     echo "FIX:修复流程结束"
 }
 
@@ -886,5 +974,5 @@ case "${1:-}" in
     set-region) set_region ;;
     update) self_update "${2:-}" ;;
     write-merge-rules) write_merge_rules ;;  # 隐藏入口:供安装器调用,保证两处合并逻辑一致
-    *) echo "用法: claude-switch.sh check|checkdetail|fix|status|switch A|B|set-region|update [--auto]|diagnose-proxy [--proxy URL|--config FILE]"; exit 2 ;;
+    *) echo "用法: claude-switch.sh check|checkdetail|check-ipv6|fix|status|switch A|B|set-region|update [--auto]|diagnose-proxy [--proxy URL|--config FILE]"; exit 2 ;;
 esac

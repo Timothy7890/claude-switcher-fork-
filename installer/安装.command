@@ -3,6 +3,29 @@
 cd "$(dirname "$0")"
 REPO="$(cd .. && pwd)"
 H="$HOME"
+
+usage() {
+    echo '用法: bash installer/安装.command [--proxy-mode 客户端]'
+    echo '客户端: clash-verge | shadowrocket | sing-box | clashx | surge | auto'
+    echo '例如: bash installer/安装.command --proxy-mode shadowrocket'
+    echo '不指定参数时交互选择; auto 表示运行时接受任一支持的客户端。'
+}
+
+MODE=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --proxy-mode)
+            [ "$#" -ge 2 ] || { echo '缺少 --proxy-mode 的值'; usage; exit 1; }
+            case "$2" in
+                clash-verge|shadowrocket|sing-box|clashx|surge|auto) MODE="$2" ;;
+                *) echo '不支持的代理客户端'; usage; exit 1 ;;
+            esac
+            shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo '不支持的安装参数'; usage; exit 1 ;;
+    esac
+done
+
 clear
 echo "=================================="
 echo "  Claude 账号切换器 · 安装程序"
@@ -20,12 +43,13 @@ locale_for() {
 
 # ---- 0. 前置检查 ----
 CLASH_DIR="$H/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
-if [ -d "$CLASH_DIR" ]; then
-    MODE="clash-verge"
-elif scutil --nc list 2>/dev/null | grep -q 'com.liguangming.Shadowrocket'; then
-    MODE="shadowrocket"
-else
-    echo "未自动识别到代理客户端,请手动选择:"
+if [ -z "$MODE" ]; then
+    # 检测仅作提示,即使已安装多个客户端也由用户明确选择。
+    [ -d "$CLASH_DIR" ] && echo "检测到 Clash Verge 配置"
+    if scutil --nc list 2>/dev/null | grep -q 'com.liguangming.Shadowrocket'; then
+        echo "检测到 Shadowrocket VPN 配置"
+    fi
+    echo "请选择用于 Claude 的代理客户端:"
     echo "  1) clash-verge    2) shadowrocket    3) sing-box"
     echo "  4) clashx         5) surge           6) auto(任一命中即活)"
     read -r -p "请输入序号或名称: " pick
@@ -111,7 +135,7 @@ mkdir -p "$H/.local/bin" "$H/.claude-switcher" "$H/Library/Logs"
 cp "$REPO/core/claude-switch.sh" "$H/.local/bin/"
 cp "$REPO/core/stun-probe.py" "$H/.claude-switcher/"
 chmod +x "$H/.local/bin/claude-switch.sh"
-# 写入探测到的客户端/代理组名/地区目标
+# 写入选定的客户端/探测到的代理组名/地区目标
 sed -i '' \
     -e "s|^PROXY_MODE=\".*\"|PROXY_MODE=\"$MODE\"|" \
     -e "s|^PROXY_GROUP=\".*\"|PROXY_GROUP=\"$GRP\"|" \
@@ -218,11 +242,17 @@ else
         launchctl bootout system/local.claude-update 2>/dev/null; rm -f /Library/LaunchDaemons/local.claude-update.plist;"
     curt=$(readlink /etc/localtime 2>/dev/null)
     [ "$curt" != "/var/db/timezone/zoneinfo/$TZV" ] && SYSCMDS="$SYSCMDS /usr/sbin/systemsetup -settimezone '$TZV';"
-    v6=$(networksetup -getinfo Wi-Fi 2>/dev/null | grep -i '^IPv6:')
-    echo "$v6" | grep -qi 'off' || SYSCMDS="$SYSCMDS networksetup -setv6off Wi-Fi;"
+    v6=$(bash "$REPO/core/claude-switch.sh" check-ipv6); v6rc=$?
+    echo "$v6"
+    case "$v6rc" in
+        0) echo "✓ IPv6连通性检查通过,保留当前系统设置" ;;
+        1) SYSCMDS="$SYSCMDS networksetup -setv6off Wi-Fi;"
+           echo "将尝试关闭 Wi-Fi IPv6;其他网络服务请手动配置,安装后重新检测" ;;
+        *) echo "⚠️  IPv6检测不确定,暂不修改设置,请检查网络后重新检测" ;;
+    esac
     SYSCMDS="$SYSCMDS dscacheutil -flushcache; killall -HUP mDNSResponder"
     echo ""
-    echo "接下来需要输入一次开机密码,用于: 安装守护进程(系统目录) + 锁定时区($TZV) + 关闭IPv6"
+    echo "接下来需要输入一次开机密码,用于: 安装守护进程(系统目录) + 按需锁定时区($TZV)/关闭Wi-Fi IPv6"
     sudo bash -c "$SYSCMDS" && echo "✓ 系统级配置完成" || echo "✗ 系统级配置被取消,可稍后重新运行安装程序"
     rm -rf "$STAGE"
 

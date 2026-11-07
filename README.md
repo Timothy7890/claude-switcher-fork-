@@ -52,6 +52,12 @@ AI 服务平台的风控已经从"看 IP"进化到**全维度环境画像**：�
 
 > 关于「IP 与上次一致」：除了比对上一次出口，审计引擎还会维护 48 小时出口 IP 历史——**48 小时内出口 IP 变化 ≥3 次会亮黄色警告**（不阻断启动）。IP 频繁漂移意味着账号画像在风控眼里"居无定所"，建议固定一条高质量住宅节点长期使用。
 
+macOS 的 IPv6 检查采用实际 TLS 连通性标准,不再要求 Wi-Fi 设置必须显示 `IPv6: Off`。它并行连接 Cloudflare、Google 两组公共地址的 443 端口,验证服务器证书和主机名并完成 TLS 握手。两个 IPv4 对照都完成握手、两个 IPv6 探测均无法建立连接/握手时通过; 任一 IPv6 完成验证后的 TLS 握手则不通过; 断网、证书错误、权限错误、工具异常等标为「检测不确定」并阻止通过。每个目标的 TCP 连接与 TLS 握手共用 5 秒预算,四个探测并行执行。TUN 可能先接受本机 TCP 再因上游不可达断开,仅 TCP 连接成功不会被判为 IPv6 外网可用。
+
+这与 [test-ipv6 的分别测试 IPv4/IPv6 思路](https://testipv6.cn/) 类似,但不是抓取网站结果,也不是浏览器测试。探测直接使用固定 IP,忽略 HTTP/SOCKS 代理环境变量及 DNS/fake-IP,仍遵循系统路由/TUN。它只说明当前两个目标的 TLS 连通性,不能证明所有目标/协议均无 IPv6 泄漏,也不保证与使用不同代理路径的浏览器结果一致。即使经代理建立了有效 IPv6 目标连接,按本检测的「仅 IPv4」标准仍不通过。DNS 服务器自身支持 IPv6 不参与这项判定。测试不打印本机/出口 IP。
+
+可以独立运行 `bash core/claude-switch.sh check-ipv6`（或安装后的 `~/.local/bin/claude-switch.sh check-ipv6`）。退出码为 `0` 通过、`1` IPv6 连通、`2` 不确定。安装器和一键修复在通过时保留 IPv6 设置; 仅检测到连通时尝试关闭 Wi-Fi IPv6,其他网络服务需手动配置,随后重新检查。不确定时不自动修改 IPv6 设置。
+
 ### 2. 纯标准库手写 STUN 协议栈的 WebRTC 泄漏探针
 
 不依赖浏览器内核（headless Chrome 的 ICE 子系统在无人值守场景下根本不工作——我们踩过这个坑），直接用 `socket` + `struct` 手工构造 RFC 5389 Binding Request，解析 XOR-MAPPED-ADDRESS。
@@ -97,9 +103,19 @@ AI 服务平台的风控已经从"看 IP"进化到**全维度环境画像**：�
 > **Linux 用户**：[`linux/`](linux/) 目录提供 Linux 版（bash + systemd，Beta），设计取舍（无官方桌面版→切换浏览器登录态）见 [linux/README.md](linux/README.md)。
 
 ```bash
-# 克隆后双击 installer/安装.command 即可,自动识别代理客户端、代理组名与地区目标
+# 克隆后双击 installer/安装.command,选择代理客户端,自动识别代理组名与地区目标
 git clone https://github.com/YOURSJEYO/claude-switcher.git
 ```
+
+同时安装多个代理客户端时,可以在仓库目录下明确指定 Shadowrocket,跳过客户端检测和选择:
+
+```bash
+bash installer/安装.command --proxy-mode shadowrocket
+```
+
+支持 `clash-verge`、`shadowrocket`、`sing-box`、`clashx`、`surge`、`auto`。不带参数时始终显示选择菜单,检测结果仅作提示; `auto` 表示运行时接受任一支持的客户端。选择会同时写入核心脚本与后台保镖,后续核心脚本自动更新会保留该选择。已安装的用户可用上述命令重新安装以同步两处配置（会执行完整安装流程,包含系统配置和管理员授权）。
+
+指定客户端控制检查和修复逻辑,不会把 Claude 流量绑定到该 App; 实际出口由系统代理/TUN 路由决定。使用前应先连接所选客户端,避免其他代理同时接管路由。当前 Shadowrocket 检查在 `scutil` 查不到其 VPN 配置时仍回退到通用 TUN 检查,因此不能据此证明流量一定经过 Shadowrocket。
 
 ## 地区自适应
 
