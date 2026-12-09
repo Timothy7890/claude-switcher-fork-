@@ -237,25 +237,27 @@ struct ContentView: View {
     @State private var showNotice = false
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color(red: 0.07, green: 0.08, blue: 0.13), Color(red: 0.10, green: 0.07, blue: 0.16)],
-                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            VStack(spacing: 12) {
-                header
-                checksCard
-                if vm.phase == .failed || vm.phase == .fixing {
-                    retryCard
-                }
-                claudeCard
-                antigravityCard
-                footer
-                    .padding(.top, 2)
+        VStack(spacing: 12) {
+            header
+            checksCard
+            if vm.phase == .failed || vm.phase == .fixing {
+                retryCard
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 16)
+            claudeCard
+            antigravityCard
+            footer
+                .padding(.top, 2)
         }
+        .padding(.horizontal, 18)
+        .padding(.top, 10)
+        .padding(.bottom, 18)
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
+        .background(
+            LinearGradient(colors: [Color(red: 0.07, green: 0.08, blue: 0.13), Color(red: 0.10, green: 0.07, blue: 0.16)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        )
         .onAppear { vm.refresh() }
     }
 
@@ -346,39 +348,48 @@ struct ContentView: View {
         .font(.callout)
     }
 
-    var claudeCard: some View {
-        let active = vm.canLaunch && vm.hasClaude
-        let badgeText: String = {
-            if !vm.hasClaude { return "未安装" }
-            if vm.phase == .checking { return "等待检查" }
-            if vm.phase == .failed { return "检查未过" }
-            if vm.phase == .fixing { return "修复中" }
-            return "当前账号 \(vm.current)"
-        }()
+    func appBadgeText(installed: Bool, readyText: String) -> String {
+        if !installed { return "未安装" }
+        if vm.phase == .checking { return "等待检查" }
+        if vm.phase == .failed { return "检查未过" }
+        if vm.phase == .fixing { return "修复中" }
+        if vm.phase == .switching { return "启动中" }
+        return readyText
+    }
+
+    func appCard<Buttons: View>(
+        title: String,
+        icon: String,
+        accent: Color,
+        installed: Bool,
+        readyBadge: String,
+        @ViewBuilder buttons: () -> Buttons
+    ) -> some View {
+        let active = vm.canLaunch && installed
+        let badge = appBadgeText(installed: installed, readyText: readyBadge)
         return VStack(spacing: 10) {
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7)
-                        .fill(active ? Color.indigo.opacity(0.22) : Color.white.opacity(0.06))
+                        .fill(active ? accent.opacity(0.22) : Color.white.opacity(0.06))
                         .frame(width: 26, height: 26)
-                    Image(systemName: "person.2.fill")
+                    Image(systemName: icon)
                         .font(.caption)
-                        .foregroundColor(active ? .indigo.opacity(1.3) : .white.opacity(0.3))
+                        .foregroundColor(active ? accent.opacity(1.3) : .white.opacity(0.3))
                 }
-                Text("Claude")
+                Text(title)
                     .font(.callout.bold())
                     .foregroundColor(.white.opacity(active ? 0.92 : 0.42))
                 Spacer()
-                Text(badgeText)
+                Text(badge)
                     .font(.caption2.bold())
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(active ? Color.indigo.opacity(0.22) : Color.white.opacity(0.07))
-                    .foregroundColor(active ? .indigo.opacity(1.4) : .white.opacity(0.38))
+                    .background(active ? accent.opacity(0.22) : Color.white.opacity(0.07))
+                    .foregroundColor(active ? accent.opacity(1.4) : .white.opacity(0.38))
                     .clipShape(Capsule())
             }
             HStack(spacing: 8) {
-                accountButton("A", subtitle: accountSubtitle(for: "A"), enabled: active)
-                accountButton("B", subtitle: accountSubtitle(for: "B"), enabled: active)
+                buttons()
             }
         }
         .padding(11)
@@ -387,18 +398,16 @@ struct ContentView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(active ? 0.08 : 0.05)))
     }
 
-    func accountSubtitle(for target: String) -> String {
-        if !vm.hasClaude { return "未安装" }
-        if !vm.canLaunch { return vm.phase == .checking ? "待检查" : "不可用" }
-        if vm.current == target { return "当前" }
-        if target == "B" && !vm.hasB { return "未初始化" }
-        return "已建档"
-    }
-
-    func accountButton(_ t: String, subtitle: String, enabled: Bool) -> some View {
-        Button { vm.switchTo(t) } label: {
+    func slotButton(
+        title: String,
+        subtitle: String,
+        highlighted: Bool,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
             HStack(spacing: 6) {
-                Text("账号 \(t)")
+                Text(title)
                     .font(.callout.bold())
                     .foregroundColor(enabled ? .white : .white.opacity(0.35))
                 Text("· \(subtitle)")
@@ -409,74 +418,79 @@ struct ContentView: View {
             .background(
                 !enabled
                 ? LinearGradient(colors: [Color.white.opacity(0.03), Color.white.opacity(0.02)], startPoint: .top, endPoint: .bottom)
-                : (vm.current == t
+                : (highlighted
                     ? LinearGradient(colors: [Color.indigo.opacity(0.55), Color.purple.opacity(0.45)], startPoint: .top, endPoint: .bottom)
                     : LinearGradient(colors: [Color.white.opacity(0.08), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom))
             )
             .clipShape(RoundedRectangle(cornerRadius: 9))
             .overlay(
                 RoundedRectangle(cornerRadius: 9)
-                    .stroke(!enabled ? Color.white.opacity(0.05) : (vm.current == t ? Color.indigo.opacity(0.9) : Color.white.opacity(0.1)), lineWidth: 1)
+                    .stroke(!enabled ? Color.white.opacity(0.05) : (highlighted ? Color.indigo.opacity(0.9) : Color.white.opacity(0.1)), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
     }
 
+    func claudeSlotSubtitle(for target: String) -> String {
+        if !vm.hasClaude { return "未安装" }
+        if !vm.canLaunch { return vm.phase == .checking ? "待检查" : "不可用" }
+        if vm.current == target { return "当前" }
+        if target == "B" && !vm.hasB { return "未初始化" }
+        return "已建档"
+    }
+
+    var claudeCard: some View {
+        let active = vm.canLaunch && vm.hasClaude
+        return appCard(
+            title: "Claude",
+            icon: "person.2.fill",
+            accent: .indigo,
+            installed: vm.hasClaude,
+            readyBadge: "当前账号 \(vm.current)"
+        ) {
+            slotButton(
+                title: "账号 A",
+                subtitle: claudeSlotSubtitle(for: "A"),
+                highlighted: vm.current == "A",
+                enabled: active
+            ) { vm.switchTo("A") }
+            slotButton(
+                title: "账号 B",
+                subtitle: claudeSlotSubtitle(for: "B"),
+                highlighted: vm.current == "B",
+                enabled: active
+            ) { vm.switchTo("B") }
+        }
+    }
+
     var antigravityCard: some View {
         let active = vm.canLaunch && vm.hasAntigravity
-        let subText: String = {
-            if !vm.hasAntigravity { return "未检测到应用" }
-            if vm.phase == .checking { return "等待环境检查通过" }
-            if vm.phase == .failed || vm.phase == .fixing { return "环境检查未通过" }
-            return "单实例直接启动"
+        let slotASubtitle: String = {
+            if !vm.hasAntigravity { return "未安装" }
+            if !vm.canLaunch { return vm.phase == .checking ? "待检查" : "不可用" }
+            return "启动"
         }()
-        return HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(active ? Color.purple.opacity(0.22) : Color.white.opacity(0.06))
-                    .frame(width: 26, height: 26)
-                Image(systemName: "sparkles")
-                    .font(.caption)
-                    .foregroundColor(active ? .purple.opacity(1.2) : .white.opacity(0.3))
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Antigravity")
-                    .font(.callout.bold())
-                    .foregroundColor(.white.opacity(active ? 0.92 : 0.42))
-                Text(subText)
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(active ? 0.45 : 0.28))
-            }
-            Spacer()
-            if vm.hasAntigravity {
-                Button { vm.launchAntigravity() } label: {
-                    Label("启动", systemImage: "play.fill")
-                        .font(.caption.bold())
-                        .padding(.horizontal, 14).padding(.vertical, 6)
-                        .background(
-                            active
-                            ? LinearGradient(colors: [Color.indigo, Color.purple], startPoint: .leading, endPoint: .trailing)
-                            : LinearGradient(colors: [Color.white.opacity(0.07), Color.white.opacity(0.07)], startPoint: .leading, endPoint: .trailing)
-                        )
-                        .foregroundColor(active ? .white : .white.opacity(0.32))
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(!active)
-            } else {
-                Text("未安装")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Color.white.opacity(0.07))
-                    .foregroundColor(.white.opacity(0.38))
-                    .clipShape(Capsule())
-            }
+        return appCard(
+            title: "Antigravity",
+            icon: "sparkles",
+            accent: .purple,
+            installed: vm.hasAntigravity,
+            readyBadge: "当前账号 A"
+        ) {
+            slotButton(
+                title: "账号 A",
+                subtitle: slotASubtitle,
+                highlighted: true,
+                enabled: active
+            ) { vm.launchAntigravity() }
+            slotButton(
+                title: "账号 B",
+                subtitle: "开发中",
+                highlighted: false,
+                enabled: false
+            ) {}
         }
-        .padding(.horizontal, 11).padding(.vertical, 10)
-        .background(Color.white.opacity(active ? 0.05 : 0.03))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(active ? 0.08 : 0.05)))
     }
 
     var retryCard: some View {
