@@ -29,7 +29,7 @@ class InstallerProxyModeTests(unittest.TestCase):
             command.write_text("#!/bin/sh\n" + body + "\n")
             command.chmod(0o755)
         # Run the actual selection block, excluding every system/install action.
-        source = INSTALLER.read_text().split('if [ ! -d /Applications/Claude.app ]; then', 1)[0]
+        source = INSTALLER.read_text().split('# 可选应用检测', 1)[0]
         self.script = self.folder / "selection.command"
         self.script.write_text(source)
         self.env = dict(os.environ, HOME=str(self.home),

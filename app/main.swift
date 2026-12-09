@@ -32,10 +32,21 @@ final class VM: ObservableObject {
     @Published var phase: Phase = .checking
     @Published var current = "?"
     @Published var hasB = false
+    @Published var hasClaude = false
+    @Published var hasAntigravity = false
     @Published var banner = ""
     @Published var note = ""
 
     let core = NSHomeDirectory() + "/.local/bin/claude-switch.sh"
+    let claudeAppPath = ProcessInfo.processInfo.environment["CLAUDE_APP_PATH"] ?? "/Applications/Claude.app"
+    let antigravityAppPath = ProcessInfo.processInfo.environment["ANTIGRAVITY_APP_PATH"] ?? "/Applications/Antigravity.app"
+
+    func detectInstalledApps() {
+        var isDir: ObjCBool = false
+        hasClaude = FileManager.default.fileExists(atPath: claudeAppPath, isDirectory: &isDir) && isDir.boolValue
+        isDir = false
+        hasAntigravity = FileManager.default.fileExists(atPath: antigravityAppPath, isDirectory: &isDir) && isDir.boolValue
+    }
 
     func run(_ args: [String], timeout: TimeInterval = 45, done: @escaping (String) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
@@ -83,6 +94,7 @@ final class VM: ObservableObject {
         phase = .checking
         banner = ""
         note = ""
+        detectInstalledApps()
         for i in rows.indices { rows[i].state = .pending; rows[i].detail = "" }
         run(["checkdetail"]) { out in
             // 输出为空时回退到脚本落盘的结果文件(双保险)
@@ -116,6 +128,7 @@ final class VM: ObservableObject {
                 self.rows[idx].detail = detail
             }
             self.run(["status"]) { st in
+                self.detectInstalledApps()
                 self.current = st.contains("current=B") ? "B" : (st.contains("current=A") ? "A" : "未初始化")
                 self.hasB = st.contains("hasB=1")
                 if matched < self.rows.count {
@@ -139,6 +152,7 @@ final class VM: ObservableObject {
     }
 
     func switchTo(_ target: String) {
+        guard hasClaude else { return }
         phase = .switching
         banner = "正在切换到账号 \(target)…"
         run(["switch", target], timeout: 180) { out in
@@ -154,6 +168,34 @@ final class VM: ObservableObject {
             self.phase = .done
             self.banner = out.hasPrefix("INFO:") ? "当前已是账号 \(target)" : "已切换到账号 \(target)"
             self.note = extra
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                NSApplication.shared.terminate(nil)
+            }
+        }
+    }
+
+    func launchAntigravity() {
+        guard hasAntigravity else { return }
+        phase = .switching
+        banner = "正在启动 Antigravity…"
+        run(["launch-antigravity", "--skip-check"], timeout: 30) { out in
+            if out.hasPrefix("FAIL:") {
+                self.phase = .failed
+                self.banner = String(out.dropFirst(5))
+                return
+            }
+            // 兼容老版核心脚本未包含 launch-antigravity 子命令时直接打开
+            if out.contains("用法:") {
+                let ok = NSWorkspace.shared.open(URL(fileURLWithPath: self.antigravityAppPath))
+                if !ok {
+                    self.phase = .failed
+                    self.banner = "无法启动 Antigravity"
+                    return
+                }
+            }
+            self.phase = .done
+            self.banner = "已启动 Antigravity"
+            self.note = ""
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
                 NSApplication.shared.terminate(nil)
             }
@@ -184,7 +226,7 @@ struct ContentView: View {
             }
             .padding(20)
         }
-        .frame(width: 440, height: 740)
+        .frame(width: 440, height: 780)
         .onAppear { vm.refresh() }
     }
 
@@ -197,7 +239,7 @@ struct ContentView: View {
                 Image(systemName: "shield.lefthalf.filled").font(.title2).foregroundColor(.white)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text("Claude 账号切换器").font(.title3.bold()).foregroundColor(.white)
+                Text("AI 安全启动器").font(.title3.bold()).foregroundColor(.white)
                 Text("安全检查 · 切换 · 启动").font(.caption).foregroundColor(.white.opacity(0.55))
             }
             Spacer()
@@ -283,16 +325,32 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity).padding(.vertical, 10)
             } else {
                 HStack(spacing: 6) {
-                    Text("当前账号").font(.caption).foregroundColor(.white.opacity(0.5))
-                    Text(vm.current).font(.caption.bold())
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Color.indigo.opacity(0.3)).foregroundColor(.indigo.opacity(1.4))
-                        .clipShape(Capsule())
+                    Text("Claude").font(.caption.bold())
+                        .foregroundColor(.white.opacity(vm.hasClaude ? 0.85 : 0.35))
+                    if vm.hasClaude {
+                        Text("当前账号").font(.caption).foregroundColor(.white.opacity(0.45))
+                        Text(vm.current).font(.caption.bold())
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.indigo.opacity(0.3)).foregroundColor(.indigo.opacity(1.4))
+                            .clipShape(Capsule())
+                    } else {
+                        Text("未安装").font(.caption2.bold())
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.white.opacity(0.08)).foregroundColor(.white.opacity(0.38))
+                            .clipShape(Capsule())
+                    }
                     Spacer()
                 }
                 HStack(spacing: 10) {
-                    accountButton("A", subtitle: vm.current == "A" ? "当前" : "已建档")
-                    accountButton("B", subtitle: vm.current == "B" ? "当前" : (vm.hasB ? "已建档" : "未初始化"))
+                    accountButton("A", subtitle: vm.hasClaude ? (vm.current == "A" ? "当前" : "已建档") : "未安装", enabled: vm.hasClaude)
+                    accountButton("B", subtitle: vm.hasClaude ? (vm.current == "B" ? "当前" : (vm.hasB ? "已建档" : "未初始化")) : "未安装", enabled: vm.hasClaude)
+                }
+                Divider().background(Color.white.opacity(0.08))
+                antigravityButton
+                if !vm.hasClaude && !vm.hasAntigravity {
+                    Text("未检测到 Claude 或 Antigravity，仅完成环境检查")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.4))
                 }
             }
         }
@@ -302,22 +360,75 @@ struct ContentView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.08)))
     }
 
-    func accountButton(_ t: String, subtitle: String) -> some View {
+    func accountButton(_ t: String, subtitle: String, enabled: Bool) -> some View {
         Button { vm.switchTo(t) } label: {
             VStack(spacing: 4) {
-                Text("账号 \(t)").font(.headline).foregroundColor(.white)
-                Text(subtitle).font(.caption2).foregroundColor(.white.opacity(0.55))
+                Text("账号 \(t)").font(.headline)
+                    .foregroundColor(enabled ? .white : .white.opacity(0.35))
+                Text(subtitle).font(.caption2)
+                    .foregroundColor(.white.opacity(enabled ? 0.55 : 0.3))
             }
-            .frame(maxWidth: .infinity).padding(.vertical, 14)
+            .frame(maxWidth: .infinity).padding(.vertical, 12)
             .background(
-                vm.current == t
-                ? LinearGradient(colors: [Color.indigo.opacity(0.6), Color.purple.opacity(0.5)], startPoint: .top, endPoint: .bottom)
-                : LinearGradient(colors: [Color.white.opacity(0.08), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom)
+                !enabled
+                ? LinearGradient(colors: [Color.white.opacity(0.03), Color.white.opacity(0.02)], startPoint: .top, endPoint: .bottom)
+                : (vm.current == t
+                    ? LinearGradient(colors: [Color.indigo.opacity(0.6), Color.purple.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+                    : LinearGradient(colors: [Color.white.opacity(0.08), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom))
             )
             .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(vm.current == t ? Color.indigo : Color.white.opacity(0.1), lineWidth: 1.2))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(!enabled ? Color.white.opacity(0.06) : (vm.current == t ? Color.indigo : Color.white.opacity(0.1)), lineWidth: 1.2)
+            )
         }
         .buttonStyle(.plain)
+        .disabled(!enabled)
+    }
+
+    var antigravityButton: some View {
+        Button { vm.launchAntigravity() } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .font(.title3)
+                    .foregroundColor(vm.hasAntigravity ? .purple.opacity(1.2) : .white.opacity(0.28))
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Antigravity")
+                        .font(.callout.bold())
+                        .foregroundColor(vm.hasAntigravity ? .white : .white.opacity(0.35))
+                    Text(vm.hasAntigravity ? "环境安全 · 直接启动" : "未安装")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(vm.hasAntigravity ? 0.55 : 0.3))
+                }
+                Spacer()
+                if vm.hasAntigravity {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title3)
+                        .foregroundColor(.indigo.opacity(1.3))
+                } else {
+                    Text("未安装")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Color.white.opacity(0.06))
+                        .foregroundColor(.white.opacity(0.35))
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(
+                vm.hasAntigravity
+                ? LinearGradient(colors: [Color.indigo.opacity(0.35), Color.purple.opacity(0.32)], startPoint: .leading, endPoint: .trailing)
+                : LinearGradient(colors: [Color.white.opacity(0.03), Color.white.opacity(0.02)], startPoint: .leading, endPoint: .trailing)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(vm.hasAntigravity ? Color.purple.opacity(0.55) : Color.white.opacity(0.06), lineWidth: 1.2)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!vm.hasAntigravity)
     }
 
     var retryCard: some View {
@@ -364,7 +475,7 @@ struct ContentView: View {
     var footer: some View {
         HStack {
             Image(systemName: "lock.shield").font(.caption2)
-            Text("任何一项检查不过，都不会启动 Claude").font(.caption2)
+            Text("任何一项检查不过，都不会启动应用").font(.caption2)
         }
         .foregroundColor(.white.opacity(0.35))
     }
@@ -378,7 +489,7 @@ struct NoticeView: View {
     let sections: [(String, String)] = [
         ("Full-Tunnel 全流量接管", "基于 TUN 虚拟网卡的内核级流量劫持，配合 Fake-IP DNS 解析机制，包括 UDP 在内的全部出站流量在网络栈底层被强制路由至加密隧道，应用层无法旁路。"),
         ("Environment Audit 环境一致性审计", "每次启动前执行 14 项环境指纹审计：Egress IP 归属地与 ASN 属性、时区与 Geo-location 一致性、Locale、IPv6 双栈旁路、DNS Leak、WebRTC/STUN 多节点交叉探测等。任一指标不达标即 Block-on-Fail，杜绝带病启动。"),
-        ("Kill-Switch 断网急停", "常驻守护进程以 10 秒周期巡检隧道健康度，隧道中断即刻终止受保护进程，将裸连窗口压缩到秒级。进程级急停，非防火墙级保证，边界详见 SECURITY.md。"),
+        ("Kill-Switch 断网急停", "常驻守护进程以 10 秒周期巡检隧道健康度，隧道中断即刻终止受保护进程（Claude / Antigravity），将裸连窗口压缩到秒级。进程级急停，非防火墙级保证，边界详见 SECURITY.md。"),
         ("Pinned Routing 域名置顶路由", "目标服务全家族域名及其生态依赖（Turnstile 人机验证、Telemetry 遥测、Payment 支付、Support 组件）置顶锁定代理路由，优先级高于任何第三方分流规则集，免疫规则库误判。"),
         ("Session Isolation 会话隔离快照", "多账号采用完整快照隔离：各账号持有独立的 Device Fingerprint、OAuth Credential 与本地状态，切换即物理交换数据卷，账号间零交叉污染。"),
         ("Drift Self-Healing 配置漂移自愈", "针对系统时区漂移、代理组件升级导致的配置重置等常见问题，内置 Watchdog 周期性校验并自动回滚至基线状态，全程留痕、可审计。"),

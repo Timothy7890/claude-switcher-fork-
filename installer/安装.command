@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude 切换器 - 通用安装程序 (macOS)
+# AI 安全启动器 - 通用安装程序 (macOS)
 cd "$(dirname "$0")"
 REPO="$(cd .. && pwd)"
 H="$HOME"
@@ -28,7 +28,7 @@ done
 
 clear
 echo "=================================="
-echo "  Claude 账号切换器 · 安装程序"
+echo "  AI 安全启动器 · 安装程序"
 echo "=================================="
 echo ""
 
@@ -64,9 +64,17 @@ if [ -z "$MODE" ]; then
     esac
 fi
 echo "✓ 代理客户端: $MODE"
-if [ ! -d /Applications/Claude.app ]; then
-    echo "⚠️  未检测到 Claude 桌面版(/Applications/Claude.app),请先安装。"
-    read -n 1 -s -r -p "按任意键退出..."; exit 1
+# 可选应用检测(Claude / Antigravity 均非安装必要条件,未安装时界面自动置灰)
+APPS_FOUND=""
+if [ -d "${CLAUDE_APP_PATH:-/Applications/Claude.app}" ]; then
+    APPS_FOUND="Claude"
+else
+    echo "ℹ️  未检测到 Claude 桌面版(${CLAUDE_APP_PATH:-/Applications/Claude.app}),界面中 Claude 按钮将显示为灰色"
+fi
+if [ -d "${ANTIGRAVITY_APP_PATH:-/Applications/Antigravity.app}" ]; then
+    APPS_FOUND="${APPS_FOUND:+$APPS_FOUND + }Antigravity"
+else
+    echo "ℹ️  未检测到 Antigravity(${ANTIGRAVITY_APP_PATH:-/Applications/Antigravity.app}),界面中 Antigravity 按钮将显示为灰色"
 fi
 if ! python3 --version >/dev/null 2>&1; then
     echo "⚠️  未检测到 python3,请先安装 Xcode 命令行工具: xcode-select --install"
@@ -76,7 +84,7 @@ if ! command -v swiftc >/dev/null 2>&1; then
     echo "⚠️  未检测到 swiftc(界面 App 需要现场编译),请先运行: xcode-select --install"
     read -n 1 -s -r -p "按任意键退出..."; exit 1
 fi
-echo "✓ 前置检查通过($MODE / Claude / python3 / swiftc)"
+echo "✓ 前置检查通过($MODE / 应用:${APPS_FOUND:-无} / python3 / swiftc)"
 
 # ---- 1. 自动探测代理组名(仅 Clash Verge;多个 select 组时让用户选,避免静默选错专线) ----
 GRP=""
@@ -161,10 +169,10 @@ sed "s|__HOME__|$H|g" "$REPO/daemons/local.claude-update.plist" > "$H/.local/bin
 echo "✓ 核心文件已安装"
 
 # ---- 4. 现场编译 App 到桌面 ----
-APP="$H/Desktop/Claude切换器.app"
+APP="$H/Desktop/AI安全启动器.app"
 mkdir -p "$H/Desktop"
 pkill -x ClaudeSwitcher 2>/dev/null
-rm -rf "$APP"
+rm -rf "$APP" "$H/Desktop/Claude切换器.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # 必须带 -target,否则新 SDK 编出的二进制在老系统被拒启动
 if swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" \
@@ -194,8 +202,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <dict>
 	<key>CFBundleExecutable</key><string>ClaudeSwitcher</string>
 	<key>CFBundleIdentifier</key><string>local.claude-switcher</string>
-	<key>CFBundleName</key><string>Claude切换器</string>
-	<key>CFBundleDisplayName</key><string>Claude切换器</string>
+	<key>CFBundleName</key><string>AI安全启动器</string>
+	<key>CFBundleDisplayName</key><string>AI 安全启动器</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>1.0</string>
 	<key>CFBundleVersion</key><string>1</string>
@@ -284,7 +292,7 @@ echo "=================================="
 echo ""
 echo "=================================="
 echo "  ✅ 安装完成!"
-echo "  使用: 双击桌面「Claude切换器」"
+echo "  使用: 双击桌面「AI安全启动器」"
 echo "  首次使用: 打开后选账号A(自动收编当前登录)"
 echo "  换了其他国家节点后: 运行 claude-switch.sh set-region 一键重新适配"
 echo "  自动更新已启用(每12小时检查一次),也可手动: claude-switch.sh update"

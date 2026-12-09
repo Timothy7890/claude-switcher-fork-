@@ -1,6 +1,6 @@
 #!/bin/bash
-# Claude 账号切换器 - 核心脚本 (通用版)
-# 用法: claude-switch.sh check | status | switch A|B | checkdetail | check-ipv6 | fix | set-region | update [--auto] | diagnose-proxy
+# AI 安全启动器 - 核心脚本 (通用版)
+# 用法: claude-switch.sh check | status | apps | switch A|B | launch-antigravity | checkdetail | check-ipv6 | fix | set-region | update [--auto] | diagnose-proxy
 set -u
 export LC_ALL=en_US.UTF-8
 
@@ -233,11 +233,16 @@ LOCALE_TARGET="en_US"          # 锁定地区格式
 # ============================================================
 
 DATA="$HOME/Library/Application Support/Claude"
+CLAUDE_APP="${CLAUDE_APP_PATH:-/Applications/Claude.app}"
+ANTIGRAVITY_APP="${ANTIGRAVITY_APP_PATH:-/Applications/Antigravity.app}"
 BASE="$HOME/.claude-switcher"
 LOG="$HOME/Library/Logs/claude-switch.log"
 CLASH_DIR="$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
 ROUTE_MISSED=""
 mkdir -p "$BASE/accounts"
+
+claude_installed() { [ -d "$CLAUDE_APP" ]; }
+antigravity_installed() { [ -d "$ANTIGRAVITY_APP" ]; }
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >>"$LOG"; }
 
@@ -395,10 +400,12 @@ check() {
         route_ok || fails="$fails;置顶规则缺失(未命中:${ROUTE_MISSED# })"
     fi
 
-    defaults read com.anthropic.claudefordesktop AppleLanguages 2>/dev/null | grep -q 'en-US' || {
-        syslang=$(defaults read -g AppleLanguages 2>/dev/null | sed -n '2p' | tr -d ' ,"')
-        [[ "$syslang" == en* ]] || fails="$fails;客户端语言为中文"
-    }
+    if claude_installed; then
+        defaults read com.anthropic.claudefordesktop AppleLanguages 2>/dev/null | grep -q 'en-US' || {
+            syslang=$(defaults read -g AppleLanguages 2>/dev/null | sed -n '2p' | tr -d ' ,"')
+            [[ "$syslang" == en* ]] || fails="$fails;客户端语言为中文"
+        }
+    fi
 
     r1=$(curl -s --max-time 8 -o /dev/null -w '%{http_code}' https://claude.ai/ 2>/dev/null)
     r2=$(curl -s --max-time 8 -o /dev/null -w '%{http_code}' https://api.anthropic.com/v1/models 2>/dev/null)
@@ -495,15 +502,19 @@ checkdetail() {
             echo "规则置顶=fail:未命中(${ROUTE_MISSED# }),请在 $(proxy_name) 中自行加置顶规则"
         fi
     fi
-    # 12. Claude 客户端语言(单独设为英文,或系统首选语言为英文均可;防止 JS 层读出中文)
-    clang=$(defaults read com.anthropic.claudefordesktop AppleLanguages 2>/dev/null | head -2)
-    syslang=$(defaults read -g AppleLanguages 2>/dev/null | sed -n '2p' | tr -d ' ,"')
-    if echo "$clang" | grep -q 'en-US'; then
-        echo '客户端语言=ok:en-US'
-    elif [[ "$syslang" == en* ]]; then
-        echo '客户端语言=ok:跟随系统(英文)'
+    # 12. Claude 客户端语言(未安装 Claude 时跳过;已安装则需单独设为英文或系统首选语言为英文)
+    if ! claude_installed; then
+        echo '客户端语言=ok:未安装Claude'
     else
-        echo '客户端语言=fail:跟随系统(中文)'
+        clang=$(defaults read com.anthropic.claudefordesktop AppleLanguages 2>/dev/null | head -2)
+        syslang=$(defaults read -g AppleLanguages 2>/dev/null | sed -n '2p' | tr -d ' ,"')
+        if echo "$clang" | grep -q 'en-US'; then
+            echo '客户端语言=ok:en-US'
+        elif [[ "$syslang" == en* ]]; then
+            echo '客户端语言=ok:跟随系统(英文)'
+        else
+            echo '客户端语言=fail:跟随系统(中文)'
+        fi
     fi
     # 13. ASN 网络属性(住宅宽带 vs 机房,按目标地区收录主流运营商)
     org=$(curl -s --max-time 6 https://ipinfo.io/json 2>/dev/null | grep '"org"' | cut -d'"' -f4)
@@ -701,11 +712,13 @@ ASEOF
         echo "FIX:无需修改时区/保镖或Wi-Fi IPv6设置"
     fi
 
-    # B3. Claude 客户端单独设英文(用户级,无需密码;系统首选语言已是英文则跳过)
-    syslang=$(defaults read -g AppleLanguages 2>/dev/null | sed -n '2p' | tr -d ' ,"')
-    if ! defaults read com.anthropic.claudefordesktop AppleLanguages 2>/dev/null | grep -q 'en-US' && [[ "$syslang" != en* ]]; then
-        defaults write com.anthropic.claudefordesktop AppleLanguages -array en-US
-        echo "FIX:Claude 客户端语言 → en-US ✓(重启 Claude 后生效)"
+    # B3. Claude 客户端单独设英文(仅已安装 Claude 时执行;系统首选语言已是英文则跳过)
+    if claude_installed; then
+        syslang=$(defaults read -g AppleLanguages 2>/dev/null | sed -n '2p' | tr -d ' ,"')
+        if ! defaults read com.anthropic.claudefordesktop AppleLanguages 2>/dev/null | grep -q 'en-US' && [[ "$syslang" != en* ]]; then
+            defaults write com.anthropic.claudefordesktop AppleLanguages -array en-US
+            echo "FIX:Claude 客户端语言 → en-US ✓(重启 Claude 后生效)"
+        fi
     fi
 
     # B4. 地区格式(用户级,无需密码)
@@ -814,18 +827,19 @@ self_update() {
         echo "# $(date '+%F %T') update --auto 开始"
     fi
 
+    UPDATE_REPO="Timothy7890/claude-switcher-fork-"
     tmpd=$(mktemp -d)
-    if ! curl -sL --max-time 30 "https://codeload.github.com/YOURSJEYO/claude-switcher/zip/refs/heads/main" -o "$tmpd/main.zip" \
+    if ! curl -sL --max-time 30 "https://codeload.github.com/$UPDATE_REPO/zip/refs/heads/main" -o "$tmpd/main.zip" \
         || ! unzip -q "$tmpd/main.zip" -d "$tmpd" 2>/dev/null; then
         echo "FAIL:下载或解压失败(网络问题,稍后再试)"; rm -rf "$tmpd"; return 1
     fi
-    NEW="$tmpd/claude-switcher-main"
-    if [ ! -f "$NEW/core/claude-switch.sh" ]; then
+    NEW=$(find "$tmpd" -mindepth 1 -maxdepth 1 -type d | head -1)
+    if [ -z "$NEW" ] || [ ! -f "$NEW/core/claude-switch.sh" ]; then
         echo "FAIL:远程包结构异常,已中止"; rm -rf "$tmpd"; return 1
     fi
 
     # 工件完整性校验:逐项比对仓库 SHA256SUMS,任一不符即中止(防传输篡改;信任根为 GitHub 仓库本身)
-    if ! curl -sL --max-time 15 "https://raw.githubusercontent.com/YOURSJEYO/claude-switcher/main/SHA256SUMS" -o "$tmpd/SHA256SUMS" \
+    if ! curl -sL --max-time 15 "https://raw.githubusercontent.com/$UPDATE_REPO/main/SHA256SUMS" -o "$tmpd/SHA256SUMS" \
         || [ ! -s "$tmpd/SHA256SUMS" ]; then
         echo "FAIL:无法获取校验清单(SHA256SUMS),已中止"; rm -rf "$tmpd"; return 1
     fi
@@ -900,11 +914,17 @@ status() {
     echo "current=$cur hasA=$hasA hasB=$hasB"
 }
 
+apps_status() {
+    hasClaude=0; claude_installed && hasClaude=1
+    hasAntigravity=0; antigravity_installed && hasAntigravity=1
+    echo "hasClaude=$hasClaude hasAntigravity=$hasAntigravity"
+}
+
 quit_claude() {
-    pgrep -f "/Applications/Claude.app/Contents/MacOS/Claude" >/dev/null 2>&1 || return 0
+    pgrep -f "$CLAUDE_APP/Contents/MacOS/Claude" >/dev/null 2>&1 || return 0
     osascript -e 'tell application "Claude" to quit' >/dev/null 2>&1
     for i in $(seq 1 15); do
-        pgrep -f "/Applications/Claude.app/Contents/MacOS/Claude" >/dev/null 2>&1 || return 0
+        pgrep -f "$CLAUDE_APP/Contents/MacOS/Claude" >/dev/null 2>&1 || return 0
         sleep 1
     done
     return 1
@@ -919,6 +939,7 @@ archive_current() {
 
 switch_to() {
     target="$1"
+    claude_installed || { echo "FAIL:未检测到 Claude 桌面版($CLAUDE_APP)"; return 1; }
     cur="none"; [ -f "$BASE/current" ] && cur=$(cat "$BASE/current")
 
     # 首次运行:把当前登录中的状态收编为账号A
@@ -931,7 +952,7 @@ switch_to() {
     fi
 
     if [ "$cur" = "$target" ]; then
-        open -a "Claude"
+        open -a "$CLAUDE_APP"
         echo "INFO:当前已是账号$target"
         return 0
     fi
@@ -951,9 +972,20 @@ switch_to() {
     rm -rf "$DATA" && mv "$DATA.new" "$DATA"
     echo "$target" > "$BASE/current"
 
-    open -a "Claude"
+    open -a "$CLAUDE_APP"
     log "已切换到账号$target 并启动"
     echo "OK:已切换到账号$target"
+    return 0
+}
+
+launch_antigravity() {
+    antigravity_installed || { echo "FAIL:未检测到 Antigravity($ANTIGRAVITY_APP)"; return 1; }
+    if [ "${1:-}" != "--skip-check" ]; then
+        chk=$(check) || { echo "$chk"; return 1; }
+    fi
+    open -a "$ANTIGRAVITY_APP" || { echo "FAIL:无法启动 Antigravity"; return 1; }
+    log "已启动 Antigravity"
+    echo "OK:已启动 Antigravity"
     return 0
 }
 
@@ -970,9 +1002,11 @@ case "${1:-}" in
         ;;
     fix) fix ;;
     status) status ;;
+    apps) apps_status ;;
     switch) switch_to "${2:-}" ;;
+    launch-antigravity) launch_antigravity "${2:-}" ;;
     set-region) set_region ;;
     update) self_update "${2:-}" ;;
     write-merge-rules) write_merge_rules ;;  # 隐藏入口:供安装器调用,保证两处合并逻辑一致
-    *) echo "用法: claude-switch.sh check|checkdetail|check-ipv6|fix|status|switch A|B|set-region|update [--auto]|diagnose-proxy [--proxy URL|--config FILE]"; exit 2 ;;
+    *) echo "用法: claude-switch.sh check|checkdetail|check-ipv6|fix|status|apps|switch A|B|launch-antigravity|set-region|update [--auto]|diagnose-proxy [--proxy URL|--config FILE]"; exit 2 ;;
 esac
