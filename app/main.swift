@@ -21,8 +21,8 @@ final class VM: ObservableObject {
         CheckRow(name: "TUN 网卡", icon: "cable.connector"),
         CheckRow(name: "出口 IP", icon: "globe.americas"),
         CheckRow(name: "IP 与上次一致", icon: "checkmark.seal"),
-        CheckRow(name: "时区(纽约)", icon: "clock"),
-        CheckRow(name: "地区(美国)", icon: "flag"),
+        CheckRow(name: "系统时区", icon: "clock"),
+        CheckRow(name: "系统地区", icon: "flag"),
         CheckRow(name: "IPv6 外网检测", icon: "6.circle"),
         CheckRow(name: "DNS 走隧道", icon: "magnifyingglass"),
         CheckRow(name: "WebRTC", icon: "eye.slash"),
@@ -107,7 +107,7 @@ final class VM: ObservableObject {
             var matched = 0
             let keyMap: [String: String] = [
                 "代理内核": "代理内核", "TUN网卡": "TUN 网卡", "出口IP": "出口 IP",
-                "IP一致": "IP 与上次一致", "时区": "时区(纽约)", "地区": "地区(美国)",
+                "IP一致": "IP 与上次一致", "时区": "系统时区", "地区": "系统地区",
                 "IPv6": "IPv6 外网检测", "DNS": "DNS 走隧道", "WebRTC": "WebRTC",
                 "保镖": "保镖在线", "规则置顶": "规则置顶",
             ]
@@ -213,20 +213,25 @@ struct ContentView: View {
         ZStack {
             LinearGradient(colors: [Color(red: 0.07, green: 0.08, blue: 0.13), Color(red: 0.10, green: 0.07, blue: 0.16)],
                            startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            VStack(spacing: 16) {
+            VStack(spacing: 12) {
                 header
                 checksCard
-                if vm.phase == .ready || vm.phase == .switching || vm.phase == .done {
-                    accountCard
+                if vm.phase == .switching || vm.phase == .done {
+                    statusCard
+                } else if vm.phase == .ready {
+                    claudeCard
+                    antigravityCard
                 } else if vm.phase == .failed || vm.phase == .fixing {
                     retryCard
                 }
-                Spacer(minLength: 0)
                 footer
+                    .padding(.top, 2)
             }
-            .padding(20)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
         }
-        .frame(width: 440, height: 780)
+        .frame(width: 440)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear { vm.refresh() }
     }
 
@@ -286,7 +291,7 @@ struct ContentView: View {
                     }
                     stateIcon(row.state)
                 }
-                .padding(.vertical, 7).padding(.horizontal, 12)
+                .padding(.vertical, 6).padding(.horizontal, 12)
                 if idx < vm.rows.count - 1 {
                     Divider().background(Color.white.opacity(0.08))
                 }
@@ -309,126 +314,144 @@ struct ContentView: View {
         .font(.callout)
     }
 
-    var accountCard: some View {
-        VStack(spacing: 12) {
+    var statusCard: some View {
+        VStack(spacing: 6) {
             if vm.phase == .switching {
                 HStack(spacing: 8) {
                     ProgressView().scaleEffect(0.7)
                     Text(vm.banner).font(.callout).foregroundColor(.white.opacity(0.85))
                 }
-                .frame(maxWidth: .infinity).padding(.vertical, 10)
-            } else if vm.phase == .done {
-                VStack(spacing: 4) {
-                    Label(vm.banner, systemImage: "checkmark.circle.fill").foregroundColor(.green).font(.callout.bold())
-                    if !vm.note.isEmpty { Text(vm.note).font(.caption).foregroundColor(.yellow.opacity(0.9)).multilineTextAlignment(.center) }
-                }
-                .frame(maxWidth: .infinity).padding(.vertical, 10)
             } else {
-                HStack(spacing: 6) {
-                    Text("Claude").font(.caption.bold())
-                        .foregroundColor(.white.opacity(vm.hasClaude ? 0.85 : 0.35))
-                    if vm.hasClaude {
-                        Text("当前账号").font(.caption).foregroundColor(.white.opacity(0.45))
-                        Text(vm.current).font(.caption.bold())
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Color.indigo.opacity(0.3)).foregroundColor(.indigo.opacity(1.4))
-                            .clipShape(Capsule())
-                    } else {
-                        Text("未安装").font(.caption2.bold())
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Color.white.opacity(0.08)).foregroundColor(.white.opacity(0.38))
-                            .clipShape(Capsule())
-                    }
-                    Spacer()
-                }
-                HStack(spacing: 10) {
-                    accountButton("A", subtitle: vm.hasClaude ? (vm.current == "A" ? "当前" : "已建档") : "未安装", enabled: vm.hasClaude)
-                    accountButton("B", subtitle: vm.hasClaude ? (vm.current == "B" ? "当前" : (vm.hasB ? "已建档" : "未初始化")) : "未安装", enabled: vm.hasClaude)
-                }
-                Divider().background(Color.white.opacity(0.08))
-                antigravityButton
-                if !vm.hasClaude && !vm.hasAntigravity {
-                    Text("未检测到 Claude 或 Antigravity，仅完成环境检查")
-                        .font(.caption2)
-                        .foregroundColor(.white.opacity(0.4))
+                Label(vm.banner, systemImage: "checkmark.circle.fill")
+                    .foregroundColor(.green)
+                    .font(.callout.bold())
+                if !vm.note.isEmpty {
+                    Text(vm.note)
+                        .font(.caption)
+                        .foregroundColor(.yellow.opacity(0.9))
+                        .multilineTextAlignment(.center)
                 }
             }
         }
-        .padding(12)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14).padding(.horizontal, 12)
         .background(Color.white.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.08)))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
+    }
+
+    var claudeCard: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(vm.hasClaude ? Color.indigo.opacity(0.22) : Color.white.opacity(0.06))
+                        .frame(width: 26, height: 26)
+                    Image(systemName: "person.2.fill")
+                        .font(.caption)
+                        .foregroundColor(vm.hasClaude ? .indigo.opacity(1.3) : .white.opacity(0.3))
+                }
+                Text("Claude")
+                    .font(.callout.bold())
+                    .foregroundColor(.white.opacity(vm.hasClaude ? 0.92 : 0.35))
+                Spacer()
+                if vm.hasClaude {
+                    Text("当前账号 \(vm.current)")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Color.indigo.opacity(0.22))
+                        .foregroundColor(.indigo.opacity(1.4))
+                        .clipShape(Capsule())
+                } else {
+                    Text("未安装")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Color.white.opacity(0.07))
+                        .foregroundColor(.white.opacity(0.38))
+                        .clipShape(Capsule())
+                }
+            }
+            HStack(spacing: 8) {
+                accountButton("A", subtitle: vm.hasClaude ? (vm.current == "A" ? "当前" : "已建档") : "未安装", enabled: vm.hasClaude)
+                accountButton("B", subtitle: vm.hasClaude ? (vm.current == "B" ? "当前" : (vm.hasB ? "已建档" : "未初始化")) : "未安装", enabled: vm.hasClaude)
+            }
+        }
+        .padding(11)
+        .background(Color.white.opacity(vm.hasClaude ? 0.05 : 0.03))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(vm.hasClaude ? 0.08 : 0.05)))
     }
 
     func accountButton(_ t: String, subtitle: String, enabled: Bool) -> some View {
         Button { vm.switchTo(t) } label: {
-            VStack(spacing: 4) {
-                Text("账号 \(t)").font(.headline)
+            HStack(spacing: 6) {
+                Text("账号 \(t)")
+                    .font(.callout.bold())
                     .foregroundColor(enabled ? .white : .white.opacity(0.35))
-                Text(subtitle).font(.caption2)
-                    .foregroundColor(.white.opacity(enabled ? 0.55 : 0.3))
+                Text("· \(subtitle)")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(enabled ? 0.6 : 0.28))
             }
-            .frame(maxWidth: .infinity).padding(.vertical, 12)
+            .frame(maxWidth: .infinity).padding(.vertical, 9)
             .background(
                 !enabled
                 ? LinearGradient(colors: [Color.white.opacity(0.03), Color.white.opacity(0.02)], startPoint: .top, endPoint: .bottom)
                 : (vm.current == t
-                    ? LinearGradient(colors: [Color.indigo.opacity(0.6), Color.purple.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+                    ? LinearGradient(colors: [Color.indigo.opacity(0.55), Color.purple.opacity(0.45)], startPoint: .top, endPoint: .bottom)
                     : LinearGradient(colors: [Color.white.opacity(0.08), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom))
             )
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(!enabled ? Color.white.opacity(0.06) : (vm.current == t ? Color.indigo : Color.white.opacity(0.1)), lineWidth: 1.2)
+                RoundedRectangle(cornerRadius: 9)
+                    .stroke(!enabled ? Color.white.opacity(0.05) : (vm.current == t ? Color.indigo.opacity(0.9) : Color.white.opacity(0.1)), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
     }
 
-    var antigravityButton: some View {
-        Button { vm.launchAntigravity() } label: {
-            HStack(spacing: 10) {
+    var antigravityCard: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(vm.hasAntigravity ? Color.purple.opacity(0.22) : Color.white.opacity(0.06))
+                    .frame(width: 26, height: 26)
                 Image(systemName: "sparkles")
-                    .font(.title3)
-                    .foregroundColor(vm.hasAntigravity ? .purple.opacity(1.2) : .white.opacity(0.28))
-                    .frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Antigravity")
-                        .font(.callout.bold())
-                        .foregroundColor(vm.hasAntigravity ? .white : .white.opacity(0.35))
-                    Text(vm.hasAntigravity ? "环境安全 · 直接启动" : "未安装")
-                        .font(.caption2)
-                        .foregroundColor(.white.opacity(vm.hasAntigravity ? 0.55 : 0.3))
-                }
-                Spacer()
-                if vm.hasAntigravity {
-                    Image(systemName: "play.circle.fill")
-                        .font(.title3)
-                        .foregroundColor(.indigo.opacity(1.3))
-                } else {
-                    Text("未安装")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Color.white.opacity(0.06))
-                        .foregroundColor(.white.opacity(0.35))
+                    .font(.caption)
+                    .foregroundColor(vm.hasAntigravity ? .purple.opacity(1.2) : .white.opacity(0.3))
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Antigravity")
+                    .font(.callout.bold())
+                    .foregroundColor(.white.opacity(vm.hasAntigravity ? 0.92 : 0.35))
+                Text(vm.hasAntigravity ? "单实例直接启动" : "未检测到应用")
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(vm.hasAntigravity ? 0.45 : 0.28))
+            }
+            Spacer()
+            if vm.hasAntigravity {
+                Button { vm.launchAntigravity() } label: {
+                    Label("启动", systemImage: "play.fill")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 14).padding(.vertical, 6)
+                        .background(LinearGradient(colors: [Color.indigo, Color.purple], startPoint: .leading, endPoint: .trailing))
+                        .foregroundColor(.white)
                         .clipShape(Capsule())
                 }
+                .buttonStyle(.plain)
+            } else {
+                Text("未安装")
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.white.opacity(0.07))
+                    .foregroundColor(.white.opacity(0.38))
+                    .clipShape(Capsule())
             }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(
-                vm.hasAntigravity
-                ? LinearGradient(colors: [Color.indigo.opacity(0.35), Color.purple.opacity(0.32)], startPoint: .leading, endPoint: .trailing)
-                : LinearGradient(colors: [Color.white.opacity(0.03), Color.white.opacity(0.02)], startPoint: .leading, endPoint: .trailing)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(vm.hasAntigravity ? Color.purple.opacity(0.55) : Color.white.opacity(0.06), lineWidth: 1.2)
-            )
         }
-        .buttonStyle(.plain)
-        .disabled(!vm.hasAntigravity)
+        .padding(.horizontal, 11).padding(.vertical, 10)
+        .background(Color.white.opacity(vm.hasAntigravity ? 0.05 : 0.03))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(vm.hasAntigravity ? 0.08 : 0.05)))
     }
 
     var retryCard: some View {
