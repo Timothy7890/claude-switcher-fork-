@@ -35,11 +35,34 @@ final class VM: ObservableObject {
     @Published var hasClaude = false
     @Published var hasAntigravity = false
     @Published var banner = ""
+    @Published var toast = ""
     @Published var note = ""
 
     let core = NSHomeDirectory() + "/.local/bin/claude-switch.sh"
     let claudeAppPath = ProcessInfo.processInfo.environment["CLAUDE_APP_PATH"] ?? "/Applications/Claude.app"
     let antigravityAppPath = ProcessInfo.processInfo.environment["ANTIGRAVITY_APP_PATH"] ?? "/Applications/Antigravity.app"
+    private var toastClearWork: DispatchWorkItem?
+
+    var canLaunch: Bool { phase == .ready }
+    var isBusy: Bool { phase == .checking || phase == .fixing || phase == .switching }
+
+    init() {
+        detectInstalledApps()
+    }
+
+    func showToast(_ message: String, note: String = "", clearAfter seconds: TimeInterval? = 4.0) {
+        toastClearWork?.cancel()
+        toast = message
+        self.note = note
+        if let delay = seconds {
+            let work = DispatchWorkItem { [weak self] in
+                self?.toast = ""
+                self?.note = ""
+            }
+            toastClearWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
 
     func detectInstalledApps() {
         var isDir: ObjCBool = false
@@ -91,8 +114,10 @@ final class VM: ObservableObject {
     }
 
     func refresh() {
+        toastClearWork?.cancel()
         phase = .checking
         banner = ""
+        toast = ""
         note = ""
         detectInstalledApps()
         for i in rows.indices { rows[i].state = .pending; rows[i].detail = "" }
@@ -142,7 +167,10 @@ final class VM: ObservableObject {
     }
 
     func fixAll() {
+        toastClearWork?.cancel()
         phase = .fixing
+        toast = ""
+        note = ""
         banner = "正在修复…（若弹出密码框请输入开机密码）"
         run(["fix"], timeout: 180) { out in
             let steps = out.split(separator: "\n").map(String.init).filter { $0.hasPrefix("FIX:") }.map { String($0.dropFirst(4)) }
@@ -152,11 +180,13 @@ final class VM: ObservableObject {
     }
 
     func switchTo(_ target: String) {
-        guard hasClaude else { return }
+        guard canLaunch && hasClaude else { return }
         phase = .switching
-        banner = "正在切换到账号 \(target)…"
+        showToast("正在切换到账号 \(target)…", clearAfter: nil)
         run(["switch", target], timeout: 180) { out in
             if out.hasPrefix("FAIL:") {
+                self.toastClearWork?.cancel()
+                self.toast = ""
                 self.phase = .failed
                 self.banner = String(out.dropFirst(5))
                 return
@@ -165,21 +195,20 @@ final class VM: ObservableObject {
             if target == "B" && !self.hasB { extra = "B 号首次使用：请在打开的 Claude 里登录 B 账号，登录一次即可。" }
             if out.hasPrefix("INFO:") { extra = "" }
             self.current = target
-            self.phase = .done
-            self.banner = out.hasPrefix("INFO:") ? "当前已是账号 \(target)" : "已切换到账号 \(target)"
-            self.note = extra
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
-                NSApplication.shared.terminate(nil)
-            }
+            self.phase = .ready
+            let msg = out.hasPrefix("INFO:") ? "当前已是账号 \(target)，已打开 Claude" : "已切换到账号 \(target) 并启动 Claude"
+            self.showToast(msg, note: extra, clearAfter: extra.isEmpty ? 4.0 : 8.0)
         }
     }
 
     func launchAntigravity() {
-        guard hasAntigravity else { return }
+        guard canLaunch && hasAntigravity else { return }
         phase = .switching
-        banner = "正在启动 Antigravity…"
+        showToast("正在启动 Antigravity…", clearAfter: nil)
         run(["launch-antigravity", "--skip-check"], timeout: 30) { out in
             if out.hasPrefix("FAIL:") {
+                self.toastClearWork?.cancel()
+                self.toast = ""
                 self.phase = .failed
                 self.banner = String(out.dropFirst(5))
                 return
@@ -188,17 +217,15 @@ final class VM: ObservableObject {
             if out.contains("用法:") {
                 let ok = NSWorkspace.shared.open(URL(fileURLWithPath: self.antigravityAppPath))
                 if !ok {
+                    self.toastClearWork?.cancel()
+                    self.toast = ""
                     self.phase = .failed
                     self.banner = "无法启动 Antigravity"
                     return
                 }
             }
-            self.phase = .done
-            self.banner = "已启动 Antigravity"
-            self.note = ""
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
-                NSApplication.shared.terminate(nil)
-            }
+            self.phase = .ready
+            self.showToast("已启动 Antigravity", clearAfter: 4.0)
         }
     }
 }
@@ -216,14 +243,11 @@ struct ContentView: View {
             VStack(spacing: 12) {
                 header
                 checksCard
-                if vm.phase == .switching || vm.phase == .done {
-                    statusCard
-                } else if vm.phase == .ready {
-                    claudeCard
-                    antigravityCard
-                } else if vm.phase == .failed || vm.phase == .fixing {
+                if vm.phase == .failed || vm.phase == .fixing {
                     retryCard
                 }
+                claudeCard
+                antigravityCard
                 footer
                     .padding(.top, 2)
             }
@@ -248,6 +272,14 @@ struct ContentView: View {
                 Text("安全检查 · 切换 · 启动").font(.caption).foregroundColor(.white.opacity(0.55))
             }
             Spacer()
+            Button { vm.refresh() } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.callout)
+                    .foregroundColor(.white.opacity(vm.isBusy ? 0.25 : 0.6))
+            }
+            .buttonStyle(.plain)
+            .disabled(vm.isBusy)
+            .help("重新检查环境")
             Button { showNotice = true } label: {
                 Image(systemName: "info.circle").font(.title3).foregroundColor(.white.opacity(0.6))
             }
@@ -264,7 +296,7 @@ struct ContentView: View {
             case .checking: return ("检查中", .orange)
             case .ready: return ("环境安全", .green)
             case .failed: return ("检查未过", .red)
-            case .switching: return ("切换中", .blue)
+            case .switching: return ("启动中", .blue)
             case .fixing: return ("修复中", .orange)
             case .done: return ("完成", .green)
             }
@@ -314,72 +346,53 @@ struct ContentView: View {
         .font(.callout)
     }
 
-    var statusCard: some View {
-        VStack(spacing: 6) {
-            if vm.phase == .switching {
-                HStack(spacing: 8) {
-                    ProgressView().scaleEffect(0.7)
-                    Text(vm.banner).font(.callout).foregroundColor(.white.opacity(0.85))
-                }
-            } else {
-                Label(vm.banner, systemImage: "checkmark.circle.fill")
-                    .foregroundColor(.green)
-                    .font(.callout.bold())
-                if !vm.note.isEmpty {
-                    Text(vm.note)
-                        .font(.caption)
-                        .foregroundColor(.yellow.opacity(0.9))
-                        .multilineTextAlignment(.center)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14).padding(.horizontal, 12)
-        .background(Color.white.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
-    }
-
     var claudeCard: some View {
-        VStack(spacing: 10) {
+        let active = vm.canLaunch && vm.hasClaude
+        let badgeText: String = {
+            if !vm.hasClaude { return "未安装" }
+            if vm.phase == .checking { return "等待检查" }
+            if vm.phase == .failed { return "检查未过" }
+            if vm.phase == .fixing { return "修复中" }
+            return "当前账号 \(vm.current)"
+        }()
+        return VStack(spacing: 10) {
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7)
-                        .fill(vm.hasClaude ? Color.indigo.opacity(0.22) : Color.white.opacity(0.06))
+                        .fill(active ? Color.indigo.opacity(0.22) : Color.white.opacity(0.06))
                         .frame(width: 26, height: 26)
                     Image(systemName: "person.2.fill")
                         .font(.caption)
-                        .foregroundColor(vm.hasClaude ? .indigo.opacity(1.3) : .white.opacity(0.3))
+                        .foregroundColor(active ? .indigo.opacity(1.3) : .white.opacity(0.3))
                 }
                 Text("Claude")
                     .font(.callout.bold())
-                    .foregroundColor(.white.opacity(vm.hasClaude ? 0.92 : 0.35))
+                    .foregroundColor(.white.opacity(active ? 0.92 : 0.42))
                 Spacer()
-                if vm.hasClaude {
-                    Text("当前账号 \(vm.current)")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Color.indigo.opacity(0.22))
-                        .foregroundColor(.indigo.opacity(1.4))
-                        .clipShape(Capsule())
-                } else {
-                    Text("未安装")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Color.white.opacity(0.07))
-                        .foregroundColor(.white.opacity(0.38))
-                        .clipShape(Capsule())
-                }
+                Text(badgeText)
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(active ? Color.indigo.opacity(0.22) : Color.white.opacity(0.07))
+                    .foregroundColor(active ? .indigo.opacity(1.4) : .white.opacity(0.38))
+                    .clipShape(Capsule())
             }
             HStack(spacing: 8) {
-                accountButton("A", subtitle: vm.hasClaude ? (vm.current == "A" ? "当前" : "已建档") : "未安装", enabled: vm.hasClaude)
-                accountButton("B", subtitle: vm.hasClaude ? (vm.current == "B" ? "当前" : (vm.hasB ? "已建档" : "未初始化")) : "未安装", enabled: vm.hasClaude)
+                accountButton("A", subtitle: accountSubtitle(for: "A"), enabled: active)
+                accountButton("B", subtitle: accountSubtitle(for: "B"), enabled: active)
             }
         }
         .padding(11)
-        .background(Color.white.opacity(vm.hasClaude ? 0.05 : 0.03))
+        .background(Color.white.opacity(active ? 0.05 : 0.03))
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(vm.hasClaude ? 0.08 : 0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(active ? 0.08 : 0.05)))
+    }
+
+    func accountSubtitle(for target: String) -> String {
+        if !vm.hasClaude { return "未安装" }
+        if !vm.canLaunch { return vm.phase == .checking ? "待检查" : "不可用" }
+        if vm.current == target { return "当前" }
+        if target == "B" && !vm.hasB { return "未初始化" }
+        return "已建档"
     }
 
     func accountButton(_ t: String, subtitle: String, enabled: Bool) -> some View {
@@ -411,22 +424,29 @@ struct ContentView: View {
     }
 
     var antigravityCard: some View {
-        HStack(spacing: 10) {
+        let active = vm.canLaunch && vm.hasAntigravity
+        let subText: String = {
+            if !vm.hasAntigravity { return "未检测到应用" }
+            if vm.phase == .checking { return "等待环境检查通过" }
+            if vm.phase == .failed || vm.phase == .fixing { return "环境检查未通过" }
+            return "单实例直接启动"
+        }()
+        return HStack(spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(vm.hasAntigravity ? Color.purple.opacity(0.22) : Color.white.opacity(0.06))
+                    .fill(active ? Color.purple.opacity(0.22) : Color.white.opacity(0.06))
                     .frame(width: 26, height: 26)
                 Image(systemName: "sparkles")
                     .font(.caption)
-                    .foregroundColor(vm.hasAntigravity ? .purple.opacity(1.2) : .white.opacity(0.3))
+                    .foregroundColor(active ? .purple.opacity(1.2) : .white.opacity(0.3))
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text("Antigravity")
                     .font(.callout.bold())
-                    .foregroundColor(.white.opacity(vm.hasAntigravity ? 0.92 : 0.35))
-                Text(vm.hasAntigravity ? "单实例直接启动" : "未检测到应用")
+                    .foregroundColor(.white.opacity(active ? 0.92 : 0.42))
+                Text(subText)
                     .font(.caption2)
-                    .foregroundColor(.white.opacity(vm.hasAntigravity ? 0.45 : 0.28))
+                    .foregroundColor(.white.opacity(active ? 0.45 : 0.28))
             }
             Spacer()
             if vm.hasAntigravity {
@@ -434,11 +454,16 @@ struct ContentView: View {
                     Label("启动", systemImage: "play.fill")
                         .font(.caption.bold())
                         .padding(.horizontal, 14).padding(.vertical, 6)
-                        .background(LinearGradient(colors: [Color.indigo, Color.purple], startPoint: .leading, endPoint: .trailing))
-                        .foregroundColor(.white)
+                        .background(
+                            active
+                            ? LinearGradient(colors: [Color.indigo, Color.purple], startPoint: .leading, endPoint: .trailing)
+                            : LinearGradient(colors: [Color.white.opacity(0.07), Color.white.opacity(0.07)], startPoint: .leading, endPoint: .trailing)
+                        )
+                        .foregroundColor(active ? .white : .white.opacity(0.32))
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .disabled(!active)
             } else {
                 Text("未安装")
                     .font(.caption2.bold())
@@ -449,9 +474,9 @@ struct ContentView: View {
             }
         }
         .padding(.horizontal, 11).padding(.vertical, 10)
-        .background(Color.white.opacity(vm.hasAntigravity ? 0.05 : 0.03))
+        .background(Color.white.opacity(active ? 0.05 : 0.03))
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(vm.hasAntigravity ? 0.08 : 0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(active ? 0.08 : 0.05)))
     }
 
     var retryCard: some View {
@@ -496,11 +521,31 @@ struct ContentView: View {
     }
 
     var footer: some View {
-        HStack {
-            Image(systemName: "lock.shield").font(.caption2)
-            Text("任何一项检查不过，都不会启动应用").font(.caption2)
+        VStack(spacing: 4) {
+            if !vm.toast.isEmpty {
+                HStack(spacing: 6) {
+                    if vm.phase == .switching {
+                        ProgressView().scaleEffect(0.55).frame(width: 14, height: 14)
+                        Text(vm.toast).font(.caption).foregroundColor(.white.opacity(0.85))
+                    } else {
+                        Image(systemName: "checkmark.circle.fill").font(.caption).foregroundColor(.green)
+                        Text(vm.toast).font(.caption.bold()).foregroundColor(.green)
+                    }
+                }
+                if !vm.note.isEmpty {
+                    Text(vm.note)
+                        .font(.caption2)
+                        .foregroundColor(.yellow.opacity(0.9))
+                        .multilineTextAlignment(.center)
+                }
+            } else {
+                HStack {
+                    Image(systemName: "lock.shield").font(.caption2)
+                    Text("任何一项检查不过，都不会启动应用").font(.caption2)
+                }
+                .foregroundColor(.white.opacity(0.35))
+            }
         }
-        .foregroundColor(.white.opacity(0.35))
     }
 }
 
