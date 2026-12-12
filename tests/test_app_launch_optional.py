@@ -151,7 +151,7 @@ curl() {
         self.assertFalse(self.open_log.exists())
 
     def test_installer_preflight_allows_neither_app_installed(self):
-        source = INSTALLER.read_text().split("# ---- 1. 自动探测代理组名", 1)[0]
+        source = INSTALLER.read_text().split("# ---- 准备界面应用 ----", 1)[0]
         preflight = self.folder / "preflight.command"
         preflight.write_text(source)
         for name in ("clear", "python3", "swiftc"):
@@ -162,6 +162,7 @@ curl() {
             self.env,
             CLAUDE_APP_PATH=self.missing_claude,
             ANTIGRAVITY_APP_PATH=self.missing_ag,
+            CHATGPT_APP_PATH=str(self.folder / "missing/ChatGPT.app"),
         )
         result = subprocess.run(
             ["/bin/bash", str(preflight), "--proxy-mode", "auto"],
@@ -170,6 +171,7 @@ curl() {
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("未检测到 Claude 桌面版", result.stdout)
         self.assertIn("未检测到 Antigravity", result.stdout)
+        self.assertIn("未检测到 ChatGPT", result.stdout)
         self.assertIn("前置检查通过(auto / 应用:无 / python3 / swiftc)", result.stdout)
 
     def test_bodyguard_kills_both_claude_and_antigravity_when_offline(self):

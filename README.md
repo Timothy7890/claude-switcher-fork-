@@ -1,17 +1,17 @@
 <div align="center">
 
-# Claude 切换器
+# AI 安全启动器
 
-**Fail-Closed 账号环境管理器 —— 把真实 IP 泄漏拦截在启动之前**
+**macOS 桌面启动器，支持 Claude、ChatGPT 和 Antigravity。**
 
-> 🛠️ **本项目持续活跃更新中**——防护项随目标平台风控演进不断增加，见下方[路线图](#路线图)。
+[安装与升级](docs/macOS.md) · [查看发布版本](https://github.com/Timothy7890/claude-switcher-fork-/releases)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-macOS-blue.svg)]()
 [![Windows](https://img.shields.io/badge/Windows-Beta-lightgrey.svg)](windows/)
 [![Linux](https://img.shields.io/badge/Linux-Beta-lightgrey.svg)](linux/)
 [![UI](https://img.shields.io/badge/UI-SwiftUI-orange.svg)]()
-[![Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg)]()
+
 
 <img src="assets/icon-2048.png" width="128">
 
@@ -91,20 +91,20 @@ macOS 的 IPv6 检查采用实际 TLS 连通性标准,不再要求 Wi-Fi 设置�
 
 ## 界面
 
-![Screenshot](docs/screenshot.png)
+<img src="docs/launcher-macos.png" width="476" alt="三款应用与可展开的检查栏（模拟状态）">
 
-原生 SwiftUI 单文件应用（无 Xcode 工程、无第三方依赖，`swiftc` 一条命令出可执行文件），图标由 Swift 代码程序生成——整个仓库不含一张设计素材。
+界面示意使用模拟数据。橙色提醒不阻止启动。未通过、检查仍在进行或结果不完整时，启动按钮不可用。ChatGPT 只提供桌面应用启动，不管理账号，原有后台守护范围不变。
 
 ## 安装
 
-**系统要求**：macOS · Clash Verge / Shadowrocket / sing-box / ClashX / Surge 任一（TUN 可用）· Claude 桌面版 · python3
+macOS 13 或更高版本，需要 Python 3 及现有核心要求的网络环境。三款目标应用均按需安装。请先阅读[完整安装和仅更新界面的区别](docs/macOS.md)，首次安装会修改系统设置并安装后台服务。
 
 > **Windows 用户**：[`windows/`](windows/) 目录提供 Windows 版（PowerShell + WPF，Beta），安装与注意事项见 [windows/README.md](windows/README.md)。
 > **Linux 用户**：[`linux/`](linux/) 目录提供 Linux 版（bash + systemd，Beta），设计取舍（无官方桌面版→切换浏览器登录态）见 [linux/README.md](linux/README.md)。
 
 ```bash
 # 克隆后双击 installer/安装.command,选择代理客户端,自动识别代理组名与地区目标
-git clone https://github.com/YOURSJEYO/claude-switcher.git
+git clone https://github.com/Timothy7890/claude-switcher-fork-.git
 ```
 
 同时安装多个代理客户端时,可以在仓库目录下明确指定 Shadowrocket,跳过客户端检测和选择:
@@ -135,8 +135,8 @@ bash installer/安装.command --proxy-mode shadowrocket
 
 ## 使用
 
-1. 双击桌面「Claude切换器」→ 等待 14 项检查
-2. 全绿 → 选账号启动；有红项 → 「一键修复」自动处理
+1. 双击桌面「AI安全启动器」，等待 14 项检查。
+2. 在 Claude 行选择账号，或直接点击 ChatGPT、Antigravity 行的「打开」。点击状态栏展开检查详情。
 3. B 账号首次使用登录一次，以后 A/B 随切随用、互不干扰
 4. 换了其他国家的节点 → 跑一次 `~/.local/bin/claude-switch.sh set-region`，国家/时区/地区格式一键重新锁定
 
@@ -188,17 +188,30 @@ bash core/claude-switch.sh diagnose-proxy --proxy http://127.0.0.1:18080
 └── assets/                 # 程序生成图标
 ```
 
+## 打包与发布
+
+在 macOS 上安装 Xcode 命令行工具。版本号取自 `app/Info.plist`。项目默认只做本地构建，不上传文件。
+
+| 命令 | 输出 |
+|---|---|
+| `scripts/test-ui.sh` | 模拟应用启动、缺失、重复点击和失败情况，不操作真实账号 |
+| `scripts/build-macos.sh` | 生成 `dist/AI安全启动器.app`，包含 arm64 和 x86_64 |
+| `scripts/package-macos.sh` | 验证校验清单、运行测试、编译通用应用，生成完整 ZIP 和 SHA-256 文件，再解压验证 |
+| `scripts/package-macos.sh --draft` | 执行相同检查，随后通过 GitHub CLI 上传为预发布草稿，不公开发布 |
+
+仅在准备上传时使用 `--draft`。请确认当前仓库指向自己的 GitHub 项目、工作区无未提交修改、对应的远程 `v版本号` 标签指向当前提交。本地临时签名不等于 Developer ID 签名或 Apple 公证。
+
 ## 二改指南
 
-- **改界面**：编辑 `app/main.swift`，`swiftc -O -parse-as-library` 重编译即可
-- **加检查项**：`core/claude-switch.sh` 的 `checkdetail()` + UI 的 `keyMap` 各加一行
+- **改界面**：编辑 `app/main.swift`，用 `scripts/build-macos.sh` 重编译
+- **加检查项**：`core/claude-switch.sh` 的 `checkdetail()` + UI 的 `rows`、`applyChecks` 以及对应测试保持一致
 - **改防护策略**：`daemons/` 里的模板即全部守护逻辑
 
 欢迎 Fork / PR。Issue 区接受场景补充——你遇到的每一个真实泄漏场景，都可能成为下一个检查项。
 
 ## 问题反馈
 
-- 提交 [Issue](https://github.com/YOURSJEYO/claude-switcher/issues)
+- 提交 [Issue](https://github.com/Timothy7890/claude-switcher-fork-/issues)
 - 在 [Linux.do](https://linux.do) 论坛发帖讨论
 - **安全问题请走非公开渠道**：见 [SECURITY.md](SECURITY.md)（GitHub Private Vulnerability Reporting 优先）
 
@@ -219,11 +232,11 @@ bash core/claude-switch.sh diagnose-proxy --proxy http://127.0.0.1:18080
 - [ ] 快照切换提速：增量归档（只写差量）
 - [x] 应用内自动更新：launchd 每 12 小时自动检查更新，自检失败自动回滚，也可手动 `claude-switch.sh update` 保底
 
-> 有想优先看到的功能，去 [Issues](https://github.com/YOURSJEYO/claude-switcher/issues) 投票或提需求，热度高的先做。
+> 有想优先看到的功能，去 [Issues](https://github.com/Timothy7890/claude-switcher-fork-/issues) 投票或提需求，热度高的先做。
 
 ## 帮忙吆喝一声
 
-如果这个工具让你少被封了一个号，希望有条件的佬哥能帮我们在 [Linux.do](https://linux.do) 论坛发个帖子推荐一下——仓库地址 <https://github.com/YOURSJEYO/claude-switcher>，一句话定位：**"Claude 账号的 Fail-Closed 环境保护罩：14 项环境审计不过就物理上不让启动"**。让更多被风控折磨的兄弟少走弯路。
+如果这个工具让你少被封了一个号，希望有条件的佬哥能帮我们在 [Linux.do](https://linux.do) 论坛发个帖子推荐一下——仓库地址 <https://github.com/Timothy7890/claude-switcher-fork->，一句话定位：**"Claude 账号的 Fail-Closed 环境保护罩：14 项环境审计不过就物理上不让启动"**。让更多被风控折磨的兄弟少走弯路。
 
 ## License
 
