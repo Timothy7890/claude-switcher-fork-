@@ -6,3 +6,6 @@ last-check.txt
 *.log
 
 _trash/
+
+/dist/
+__pycache__/

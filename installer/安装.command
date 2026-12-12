@@ -64,7 +64,7 @@ if [ -z "$MODE" ]; then
     esac
 fi
 echo "✓ 代理客户端: $MODE"
-# 可选应用检测(Claude / Antigravity 均非安装必要条件,未安装时界面自动置灰)
+# 可选应用检测(Claude / ChatGPT / Antigravity 均非安装必要条件)
 APPS_FOUND=""
 if [ -d "${CLAUDE_APP_PATH:-/Applications/Claude.app}" ]; then
     APPS_FOUND="Claude"
@@ -76,15 +76,40 @@ if [ -d "${ANTIGRAVITY_APP_PATH:-/Applications/Antigravity.app}" ]; then
 else
     echo "ℹ️  未检测到 Antigravity(${ANTIGRAVITY_APP_PATH:-/Applications/Antigravity.app}),界面中 Antigravity 按钮将显示为灰色"
 fi
+CHATGPT_PATH="${CHATGPT_APP_PATH:-/Applications/ChatGPT.app}"
+if [ -z "${CHATGPT_APP_PATH:-}" ] && [ ! -d "$CHATGPT_PATH" ]; then CHATGPT_PATH="$H/Applications/ChatGPT.app"; fi
+if [ -d "$CHATGPT_PATH" ]; then
+    APPS_FOUND="${APPS_FOUND:+$APPS_FOUND + }ChatGPT"
+else
+    echo "ℹ️  未检测到 ChatGPT，界面中 ChatGPT 按钮将显示为灰色"
+fi
 if ! python3 --version >/dev/null 2>&1; then
     echo "⚠️  未检测到 python3,请先安装 Xcode 命令行工具: xcode-select --install"
     read -n 1 -s -r -p "按任意键退出..."; exit 1
 fi
-if ! command -v swiftc >/dev/null 2>&1; then
-    echo "⚠️  未检测到 swiftc(界面 App 需要现场编译),请先运行: xcode-select --install"
-    read -n 1 -s -r -p "按任意键退出..."; exit 1
+PREBUILT="$REPO/AI安全启动器.app"
+if [ -d "$PREBUILT" ]; then
+    if ! codesign --verify --strict --all-architectures "$PREBUILT" ||
+       [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PREBUILT/Contents/Info.plist")" != local.claude-switcher ]; then
+        echo "✗ 预编译应用校验失败，请重新下载完整安装包"; exit 1
+    fi
+    echo "✓ 前置检查通过($MODE / 应用:${APPS_FOUND:-无} / python3 / 预编译应用)"
+else
+    if ! command -v swiftc >/dev/null 2>&1; then
+        echo "✗ 源码安装需要 Xcode 命令行工具，也可以使用预编译安装包"; exit 1
+    fi
+    echo "✓ 前置检查通过($MODE / 应用:${APPS_FOUND:-无} / python3 / swiftc)"
 fi
-echo "✓ 前置检查通过($MODE / 应用:${APPS_FOUND:-无} / python3 / swiftc)"
+
+# ---- 准备界面应用 ----
+if pgrep -x ClaudeSwitcher >/dev/null; then echo "请先退出 AI 安全启动器再安装。"; exit 1; fi
+if [[ "$(sw_vers -productVersion | cut -d. -f1)" -lt 13 ]]; then echo "需要 macOS 13 或更高版本"; exit 1; fi
+if [ ! -d "$PREBUILT" ]; then
+    BUILDDIR="$(mktemp -d)" || exit 1
+    trap 'rm -rf "$BUILDDIR"' EXIT
+    bash "$REPO/scripts/build-macos.sh" "$BUILDDIR" native || exit 1
+    PREBUILT="$BUILDDIR/AI安全启动器.app"
+fi
 
 # ---- 1. 自动探测代理组名(仅 Clash Verge;多个 select 组时让用户选,避免静默选错专线) ----
 GRP=""
@@ -168,53 +193,10 @@ cp "$REPO/daemons/local.claude-bodyguard.plist" "$REPO/daemons/local.tz-watchdog
 sed "s|__HOME__|$H|g" "$REPO/daemons/local.claude-update.plist" > "$H/.local/bin/local.claude-update.plist"
 echo "✓ 核心文件已安装"
 
-# ---- 4. 现场编译 App 到桌面 ----
-APP="$H/Desktop/AI安全启动器.app"
-mkdir -p "$H/Desktop"
-pkill -x ClaudeSwitcher 2>/dev/null
-rm -rf "$APP" "$H/Desktop/Claude切换器.app"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-# 必须带 -target,否则新 SDK 编出的二进制在老系统被拒启动
-if swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" \
-    "$REPO/app/main.swift" -o "$APP/Contents/MacOS/ClaudeSwitcher" \
-    -framework SwiftUI -framework AppKit; then
-    echo "✓ App 编译完成"
-else
-    echo "✗ App 编译失败,请确认 Xcode 命令行工具完整: xcode-select --install"
-    read -n 1 -s -r -p "按任意键退出..."; exit 1
+# ---- 4. 安装已经验证过的应用 ----
+if ! bash "$REPO/scripts/install-ui.sh" "$PREBUILT" "$H/Desktop"; then
+    echo "✗ 界面安装失败，已保留原应用"; exit 1
 fi
-# 图标: assets/ 里有 PNG 源文件时现场生成 icns
-PNG="$REPO/assets/icon-2048.png"
-if [ -f "$PNG" ]; then
-    ICONSET="$(mktemp -d)/AppIcon.iconset"
-    mkdir -p "$ICONSET"
-    for sz in 16 32 128 256 512; do
-        sips -z "$sz" "$sz" "$PNG" --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null 2>&1
-        sips -z $((sz*2)) $((sz*2)) "$PNG" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1
-    done
-    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null \
-        && echo "✓ 图标已生成" || echo "⚠️  图标生成失败(不影响使用)"
-fi
-cat > "$APP/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CFBundleExecutable</key><string>ClaudeSwitcher</string>
-	<key>CFBundleIdentifier</key><string>local.claude-switcher</string>
-	<key>CFBundleName</key><string>AI安全启动器</string>
-	<key>CFBundleDisplayName</key><string>AI 安全启动器</string>
-	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>1.0</string>
-	<key>CFBundleVersion</key><string>1</string>
-	<key>LSMinimumSystemVersion</key><string>13.0</string>
-	<key>CFBundleIconFile</key><string>AppIcon</string>
-	<key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-EOF
-codesign --force --deep -s - "$APP" >/dev/null 2>&1 || true
-echo "✓ App 已放到桌面"
 
 # ---- 5. 写入置顶规则(仅 Clash Verge;智能合并不覆盖已有配置;其他客户端自行配置) ----
 if [ "$MODE" = "clash-verge" ]; then
@@ -293,7 +275,7 @@ echo ""
 echo "=================================="
 echo "  ✅ 安装完成!"
 echo "  使用: 双击桌面「AI安全启动器」"
-echo "  首次使用: 打开后选账号A(自动收编当前登录)"
+echo "  使用 Claude 时可选账号；ChatGPT 和 Antigravity 可直接点打开"
 echo "  换了其他国家节点后: 运行 claude-switch.sh set-region 一键重新适配"
 echo "  自动更新已启用(每12小时检查一次),也可手动: claude-switch.sh update"
 echo "=================================="

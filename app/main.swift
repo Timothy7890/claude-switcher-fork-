@@ -28,12 +28,40 @@ final class VM: ObservableObject {
         CheckRow(name: "WebRTC", icon: "eye.slash"),
         CheckRow(name: "保镖在线", icon: "hand.raised"),
         CheckRow(name: "规则置顶", icon: "list.number"),
+        CheckRow(name: "客户端语言", icon: "character.bubble"),
+        CheckRow(name: "ASN 属性", icon: "network"),
+        CheckRow(name: "服务连通性", icon: "antenna.radiowaves.left.and.right"),
     ]
     @Published var phase: Phase = .checking
     @Published var current = "?"
     @Published var hasB = false
     @Published var hasClaude = false
     @Published var hasAntigravity = false
+    @Published var chatGPTURL: URL?
+    @Published var lastCheck: Date?
+    @Published var opening = ""
+    @Published var launchError = ""
+    var coreAvailable: Bool { FileManager.default.isReadableFile(atPath: core) }
+    var chatPathOverride = ProcessInfo.processInfo.environment["CHATGPT_APP_PATH"]
+    var openChat: (URL, @escaping (String?) -> Void) -> Void = { url, done in
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        config.createsNewApplicationInstance = false
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
+            DispatchQueue.main.async {
+                done(error?.localizedDescription ?? (app == nil ? "系统没有返回应用实例" : nil))
+            }
+        }
+    }
+    static func chatGPTLocation(override: String?) -> URL? {
+        let paths = override.map { [$0] } ?? ["/Applications/ChatGPT.app", NSHomeDirectory() + "/Applications/ChatGPT.app"]
+        return paths.map { URL(fileURLWithPath: $0) }.first { url in
+            guard url.pathExtension.lowercased() == "app",
+                  let bundle = Foundation.Bundle(url: url),
+                  let binary = bundle.executableURL else { return false }
+            return FileManager.default.isExecutableFile(atPath: binary.path)
+        }
+    }
     @Published var banner = ""
     @Published var toast = ""
     @Published var note = ""
@@ -65,6 +93,7 @@ final class VM: ObservableObject {
     }
 
     func detectInstalledApps() {
+        chatGPTURL = Self.chatGPTLocation(override: chatPathOverride)
         var isDir: ObjCBool = false
         hasClaude = FileManager.default.fileExists(atPath: claudeAppPath, isDirectory: &isDir) && isDir.boolValue
         isDir = false
@@ -114,6 +143,8 @@ final class VM: ObservableObject {
     }
 
     func refresh() {
+        launchError = ""
+        lastCheck = nil
         toastClearWork?.cancel()
         phase = .checking
         banner = ""
@@ -121,49 +152,45 @@ final class VM: ObservableObject {
         note = ""
         detectInstalledApps()
         for i in rows.indices { rows[i].state = .pending; rows[i].detail = "" }
-        run(["checkdetail"]) { out in
-            // 输出为空时回退到脚本落盘的结果文件(双保险)
-            var raw = out
-            if raw.isEmpty, let diskData = try? Data(contentsOf: URL(fileURLWithPath: NSHomeDirectory() + "/.claude-switcher/last-check.txt")), !diskData.isEmpty {
-                raw = String(decoding: diskData, as: UTF8.self)
-            }
-            let out = raw
-            var allOk = true
-            var matched = 0
-            let keyMap: [String: String] = [
-                "代理内核": "代理内核", "TUN网卡": "TUN 网卡", "出口IP": "出口 IP",
-                "IP一致": "IP 与上次一致", "时区": "系统时区", "地区": "系统地区",
-                "IPv6": "IPv6 外网检测", "DNS": "DNS 走隧道", "WebRTC": "WebRTC",
-                "保镖": "保镖在线", "规则置顶": "规则置顶",
-            ]
-            for line in out.split(separator: "\n") {
-                let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
-                guard parts.count == 2 else { continue }
-                let rhs = parts[1]
-                let status = rhs.split(separator: ":", maxSplits: 1).map(String.init)
-                let code = status[0]
-                let detail = status.count > 1 ? status[1] : ""
-                guard let rowName = keyMap[parts[0]], let idx = self.rows.firstIndex(where: { $0.name == rowName }) else { continue }
-                matched += 1
-                switch code {
-                case "ok": self.rows[idx].state = .ok
-                case "warn": self.rows[idx].state = .warn
-                default: self.rows[idx].state = .fail; allOk = false
-                }
-                self.rows[idx].detail = detail
-            }
+        guard coreAvailable else {
+            phase = .failed
+            banner = "未找到启动器核心。首次使用请先运行完整安装包内的「安装.command」。"
+            return
+        }
+        run(["checkdetail"], timeout: 75) { out in
+            self.applyChecks(out)
+            let ready = self.banner.isEmpty && self.rows.allSatisfy { $0.state == .ok || $0.state == .warn }
             self.run(["status"]) { st in
                 self.detectInstalledApps()
                 self.current = st.contains("current=B") ? "B" : (st.contains("current=A") ? "A" : "未初始化")
                 self.hasB = st.contains("hasB=1")
-                if matched < self.rows.count {
-                    self.banner = "检测输出不完整(\(matched)/\(self.rows.count))，请点重新检查"
-                    self.phase = .failed
-                } else {
-                    self.phase = allOk ? .ready : .failed
-                }
+                self.lastCheck = Date()
+                self.phase = ready ? .ready : .failed
             }
         }
+    }
+
+    // Only use the latest invocation. Count each row once even if the core repeats it.
+    func applyChecks(_ output: String) {
+        let keys = ["代理内核", "TUN网卡", "出口IP", "IP一致", "时区", "地区", "IPv6",
+                    "DNS", "WebRTC", "保镖", "规则置顶", "客户端语言", "ASN属性", "生态可达性"]
+        var seen = Set<Int>()
+        for i in rows.indices { rows[i].state = .pending; rows[i].detail = "" }
+        for line in output.split(separator: "\n") {
+            let pair = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2, let i = keys.firstIndex(of: String(pair[0])) else { continue }
+            let bits = pair[1].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard seen.insert(i).inserted else {
+                rows[i].state = .fail
+                rows[i].detail = "重复的检查结果，请重试"
+                continue
+            }
+            rows[i].state = bits.first == "ok" ? .ok : (bits.first == "warn" ? .warn : .fail)
+            rows[i].detail = bits.count > 1 ? String(bits[1]) : ""
+        }
+        if output.hasPrefix("FAIL:") { banner = String(output.dropFirst(5)) }
+        else if seen.count < rows.count { banner = "仅收到 \(seen.count)/\(rows.count) 项结果，请重新检查。" }
+        else { banner = "" }
     }
 
     func fixAll() {
@@ -181,6 +208,8 @@ final class VM: ObservableObject {
 
     func switchTo(_ target: String) {
         guard canLaunch && hasClaude else { return }
+        launchError = ""
+        opening = "Claude"
         phase = .switching
         showToast("正在切换到账号 \(target)…", clearAfter: nil)
         run(["switch", target], timeout: 180) { out in
@@ -201,10 +230,36 @@ final class VM: ObservableObject {
         }
     }
 
+
+    func launchChatGPT() {
+        guard canLaunch else { return }
+        toast = ""
+        detectInstalledApps()
+        guard let url = chatGPTURL else { launchError = "没有找到 ChatGPT，请确认应用已安装。"; return }
+        startOpening("ChatGPT")
+        openChat(url) { [weak self] error in
+            self?.finishOpening("ChatGPT", error: error)
+        }
+    }
+
+    private func startOpening(_ name: String) {
+        launchError = ""
+        opening = name
+        phase = .switching
+        showToast("正在打开 \(name)…", clearAfter: nil)
+    }
+
+    private func finishOpening(_ name: String, error: String?) {
+        phase = .ready
+        if let error {
+            toast = ""
+            launchError = "无法打开 \(name) · \(error)"
+        } else { showToast("已打开 \(name)") }
+    }
+
     func launchAntigravity() {
         guard canLaunch && hasAntigravity else { return }
-        phase = .switching
-        showToast("正在启动 Antigravity…", clearAfter: nil)
+        startOpening("Antigravity")
         run(["launch-antigravity", "--skip-check"], timeout: 30) { out in
             if out.hasPrefix("FAIL:") {
                 self.toastClearWork?.cancel()
@@ -230,404 +285,222 @@ final class VM: ObservableObject {
     }
 }
 
-// MARK: - 视图
+// MARK: - 界面
+
+private let mint = Color(red: 0.36, green: 0.88, blue: 0.75)
+private let gold = Color(red: 1, green: 0.76, blue: 0.38)
+private let coral = Color(red: 1, green: 0.49, blue: 0.48)
+private let ink = Color(red: 0.075, green: 0.09, blue: 0.125)
+private let muted = Color.white.opacity(0.65)
 
 struct ContentView: View {
-    @StateObject private var vm = VM()
+    @StateObject private var vm: VM
     @State private var showNotice = false
+    @State private var details: Bool
+    let autoRefresh: Bool
 
-    var body: some View {
-        VStack(spacing: 12) {
-            header
-            checksCard
-            if vm.phase == .failed || vm.phase == .fixing {
-                retryCard
-            }
-            claudeCard
-            antigravityCard
-            footer
-                .padding(.top, 2)
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 10)
-        .padding(.bottom, 18)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(
-            LinearGradient(colors: [Color(red: 0.07, green: 0.08, blue: 0.13), Color(red: 0.10, green: 0.07, blue: 0.16)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-        )
-        .onAppear { vm.refresh() }
+    init(model: VM = VM(), autoRefresh: Bool = true, expanded: Bool = false) {
+        _vm = StateObject(wrappedValue: model)
+        _details = State(initialValue: expanded)
+        self.autoRefresh = autoRefresh
     }
 
-    var header: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(LinearGradient(colors: [Color.indigo, Color.purple], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 44, height: 44)
-                Image(systemName: "shield.lefthalf.filled").font(.title2).foregroundColor(.white)
+    private var failures: Int { vm.rows.filter { $0.state == .fail }.count }
+    private var warnings: Int { vm.rows.filter { $0.state == .warn }.count }
+    private var status: (String, Color, String) {
+        switch vm.phase {
+        case .checking: return ("正在检查环境", .cyan, "clock")
+        case .failed: return (failures > 0 ? "\(failures) 项检查未通过" : "暂时无法启动", coral, "exclamationmark.circle.fill")
+        case .fixing: return ("正在修复", gold, "wrench")
+        case .switching: return ("正在打开 " + vm.opening, mint, "arrow.up.right")
+        default:
+            if warnings > 0 { return ("可以启动 · \(warnings) 项提醒", gold, "exclamationmark.triangle.fill") }
+            return ("环境检查通过", mint, "checkmark.shield.fill")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Image(systemName: "shield.lefthalf.filled").font(.system(size: 23, weight: .medium))
+                    .foregroundStyle(mint)
+                Text("AI 安全启动器").font(.system(size: 19, weight: .semibold))
+                Spacer()
+                Button { vm.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 24, height: 26) }
+                    .disabled(vm.isBusy).help("重新检查环境").accessibilityLabel("重新检查环境")
+                Button { showNotice = true } label: { Image(systemName: "info.circle").frame(width: 24, height: 26) }
+                    .help("使用说明").accessibilityLabel("使用说明")
+            }.font(.system(size: 15)).buttonStyle(.plain)
+
+            VStack(spacing: 0) {
+                launcherRow("Claude", path: vm.claudeAppPath, installed: vm.hasClaude,
+                            subtitle: vm.current == "未初始化" ? "请选择账号" : (vm.current == "?" ? "选择账号" : "当前账号 " + vm.current)) {
+                    ForEach(["A","B"], id: \.self) { target in
+                        actionButton("账号 " + target, active: vm.hasClaude, primary: target == vm.current) {
+                            vm.switchTo(target)
+                        }.help(target == "B" && !vm.hasB ? "首次使用需登录" : "打开 Claude 账号 " + target)
+                    }
+                }
+                Divider().padding(.leading, 74)
+                launcherRow("ChatGPT", path: vm.chatGPTURL?.path, installed: vm.chatGPTURL != nil,
+                            subtitle: "桌面应用") {
+                    actionButton("打开", active: vm.chatGPTURL != nil, primary: true, arrow: true) { vm.launchChatGPT() }
+                }
+                Divider().padding(.leading, 74)
+                launcherRow("Antigravity", path: vm.antigravityAppPath, installed: vm.hasAntigravity,
+                            subtitle: "桌面应用") {
+                    actionButton("打开", active: vm.hasAntigravity, primary: true, arrow: true) { vm.launchAntigravity() }
+                }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("AI 安全启动器").font(.title3.bold()).foregroundColor(.white)
-                Text("安全检查 · 切换 · 启动").font(.caption).foregroundColor(.white.opacity(0.55))
+            .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.09)))
+
+            VStack(alignment: .leading, spacing: 10) {
+                Button { details.toggle() } label: {
+                    HStack(spacing: 8) {
+                        if vm.isBusy {
+                            ProgressView().controlSize(.small).frame(width: 17)
+                        } else {
+                            Image(systemName: status.2).foregroundStyle(status.1).font(.system(size: 16))
+                        }
+                        Text(status.0).font(.system(size: 13, weight: .semibold)).foregroundStyle(status.1)
+                        Spacer()
+                        if !vm.isBusy && vm.lastCheck != nil {
+                            Text("\(vm.rows.filter { $0.state == .ok }.count)/\(vm.rows.count) 通过").monospacedDigit()
+                        }
+                        Text(details ? "收起" : "详情")
+                        Image(systemName: details ? "chevron.up" : "chevron.down").font(.caption)
+                    }.foregroundStyle(muted).font(.callout).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if vm.phase == .failed || vm.phase == .fixing {
+                    if !vm.banner.isEmpty {
+                        Text(vm.banner).font(.callout).foregroundStyle(muted).lineLimit(3).help(vm.banner)
+                    }
+                    if vm.phase == .failed {
+                        HStack {
+                            Button("重新检查") { vm.refresh() }.keyboardShortcut("r", modifiers: .command)
+                            if vm.coreAvailable && failures > 0 {
+                                Button("一键修复") { vm.fixAll() }
+                            }
+                        }.controlSize(.regular)
+                    }
+                }
+                if details {
+                    Divider()
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(orderedChecks) { row in
+                                HStack(spacing: 9) {
+                                    Image(systemName: row.icon).frame(width: 18).foregroundStyle(muted)
+                                    Text(row.name).layoutPriority(1)
+                                    Spacer(minLength: 4)
+                                    Text(row.detail).font(.caption).foregroundStyle(muted).lineLimit(1).help(row.detail)
+                                    stateIcon(row.state)
+                                }.font(.callout).frame(height: 26)
+                            }
+                        }.padding(.trailing, 7)
+                    }.frame(height: 180)
+                }
             }
-            Spacer()
-            Button { vm.refresh() } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.callout)
-                    .foregroundColor(.white.opacity(vm.isBusy ? 0.25 : 0.6))
+            .padding(14)
+            .background(status.1.opacity(0.065), in: RoundedRectangle(cornerRadius: 13))
+            .overlay(RoundedRectangle(cornerRadius: 13).stroke(status.1.opacity(0.16)))
+            if !vm.launchError.isEmpty {
+                Text(vm.launchError).foregroundStyle(coral).font(.callout).lineLimit(3).help(vm.launchError)
+            } else if !vm.toast.isEmpty && vm.phase != .switching {
+                Text([vm.toast, vm.note].filter { !$0.isEmpty }.joined(separator: "  ")).font(.callout)
+                    .fixedSize(horizontal: false, vertical: true).foregroundStyle(mint)
+            } else {
+                HStack {
+                    if let date = vm.lastCheck {
+                        Text("上次检查").foregroundStyle(muted)
+                        Text(date, style: .time).monospacedDigit()
+                    } else { Text(vm.coreAvailable ? (vm.phase == .failed ? "本次检查未完成" : "正在获取最新检查结果") : "需要安装核心组件") }
+                    Spacer()
+                    Text("ChatGPT 不含后台守护").help("不切换 ChatGPT 账号，不包含后台进程守护。")
+                }.font(.caption).foregroundStyle(muted)
             }
-            .buttonStyle(.plain)
-            .disabled(vm.isBusy)
-            .help("重新检查环境")
-            Button { showNotice = true } label: {
-                Image(systemName: "info.circle").font(.title3).foregroundColor(.white.opacity(0.6))
-            }
-            .buttonStyle(.plain)
-            .help("安全防护体系公告")
-            statusPill
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 22).padding(.bottom, 18).padding(.top, 16)
+        .frame(width: 476)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(LinearGradient(colors: [Color(red: 0.09, green: 0.16, blue: 0.19), ink, ink],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .onAppear { if autoRefresh { vm.refresh() } }
+        .onChange(of: vm.phase) { phase in
+            if phase == .failed && failures > 0 { details = true }
         }
         .sheet(isPresented: $showNotice) { NoticeView() }
     }
 
-    var statusPill: some View {
-        let (txt, color): (String, Color) = {
-            switch vm.phase {
-            case .checking: return ("检查中", .orange)
-            case .ready: return ("环境安全", .green)
-            case .failed: return ("检查未过", .red)
-            case .switching: return ("启动中", .blue)
-            case .fixing: return ("修复中", .orange)
-            case .done: return ("完成", .green)
-            }
-        }()
-        return Text(txt)
-            .font(.caption.bold())
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(color.opacity(0.18))
-            .foregroundColor(color)
-            .clipShape(Capsule())
+    private var orderedChecks: [CheckRow] {
+        [RowState.fail, .warn, .pending, .ok].flatMap { state in vm.rows.filter { $0.state == state } }
     }
 
-    var checksCard: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(vm.rows.enumerated()), id: \.element.id) { idx, row in
-                HStack(spacing: 10) {
-                    Image(systemName: row.icon)
-                        .frame(width: 20)
-                        .foregroundColor(.white.opacity(0.65))
-                    Text(row.name).font(.callout).foregroundColor(.white.opacity(0.9))
-                    Spacer()
-                    if !row.detail.isEmpty {
-                        Text(row.detail).font(.caption).foregroundColor(.white.opacity(0.45)).lineLimit(1)
-                    }
-                    stateIcon(row.state)
-                }
-                .padding(.vertical, 6).padding(.horizontal, 12)
-                if idx < vm.rows.count - 1 {
-                    Divider().background(Color.white.opacity(0.08))
-                }
-            }
-        }
-        .background(Color.white.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.08)))
-    }
-
-    func stateIcon(_ s: RowState) -> some View {
+    func stateIcon(_ state: RowState) -> some View {
         Group {
-            switch s {
-            case .pending: ProgressView().scaleEffect(0.55).frame(width: 16, height: 16)
-            case .ok: Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
-            case .warn: Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.yellow)
-            case .fail: Image(systemName: "xmark.octagon.fill").foregroundColor(.red)
+            switch state {
+            case .pending: Image(systemName: "minus.circle").foregroundStyle(muted).accessibilityLabel("无结果")
+            case .ok: Image(systemName: "checkmark.circle.fill").foregroundStyle(mint).accessibilityLabel("通过")
+            case .warn: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(gold).accessibilityLabel("提醒")
+            case .fail: Image(systemName: "xmark.circle.fill").foregroundStyle(coral).accessibilityLabel("未通过")
             }
-        }
-        .font(.callout)
+        }.frame(width: 16)
     }
 
-    func appBadgeText(installed: Bool, readyText: String) -> String {
-        if !installed { return "未安装" }
-        if vm.phase == .checking { return "等待检查" }
-        if vm.phase == .failed { return "检查未过" }
-        if vm.phase == .fixing { return "修复中" }
-        if vm.phase == .switching { return "启动中" }
-        return readyText
-    }
-
-    func appCard<Buttons: View>(
-        title: String,
-        icon: String,
-        accent: Color,
-        installed: Bool,
-        readyBadge: String,
-        @ViewBuilder buttons: () -> Buttons
-    ) -> some View {
-        let active = vm.canLaunch && installed
-        let badge = appBadgeText(installed: installed, readyText: readyBadge)
-        return VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7)
-                        .fill(active ? accent.opacity(0.22) : Color.white.opacity(0.06))
-                        .frame(width: 26, height: 26)
-                    Image(systemName: icon)
-                        .font(.caption)
-                        .foregroundColor(active ? accent.opacity(1.3) : .white.opacity(0.3))
-                }
-                Text(title)
-                    .font(.callout.bold())
-                    .foregroundColor(.white.opacity(active ? 0.92 : 0.42))
-                Spacer()
-                Text(badge)
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(active ? accent.opacity(0.22) : Color.white.opacity(0.07))
-                    .foregroundColor(active ? accent.opacity(1.4) : .white.opacity(0.38))
-                    .clipShape(Capsule())
-            }
-            HStack(spacing: 8) {
-                buttons()
-            }
-        }
-        .padding(11)
-        .background(Color.white.opacity(active ? 0.05 : 0.03))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(active ? 0.08 : 0.05)))
-    }
-
-    func slotButton(
-        title: String,
-        subtitle: String,
-        highlighted: Bool,
-        enabled: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.callout.bold())
-                    .foregroundColor(enabled ? .white : .white.opacity(0.35))
-                Text("· \(subtitle)")
-                    .font(.caption)
-                    .foregroundColor(.white.opacity(enabled ? 0.6 : 0.28))
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 9)
-            .background(
-                !enabled
-                ? LinearGradient(colors: [Color.white.opacity(0.03), Color.white.opacity(0.02)], startPoint: .top, endPoint: .bottom)
-                : (highlighted
-                    ? LinearGradient(colors: [Color.indigo.opacity(0.55), Color.purple.opacity(0.45)], startPoint: .top, endPoint: .bottom)
-                    : LinearGradient(colors: [Color.white.opacity(0.08), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom))
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 9))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9)
-                    .stroke(!enabled ? Color.white.opacity(0.05) : (highlighted ? Color.indigo.opacity(0.9) : Color.white.opacity(0.1)), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-    }
-
-    func claudeSlotSubtitle(for target: String) -> String {
-        if !vm.hasClaude { return "未安装" }
-        if !vm.canLaunch { return vm.phase == .checking ? "待检查" : "不可用" }
-        if vm.current == target { return "当前" }
-        if target == "B" && !vm.hasB { return "未初始化" }
-        return "已建档"
-    }
-
-    var claudeCard: some View {
-        let active = vm.canLaunch && vm.hasClaude
-        return appCard(
-            title: "Claude",
-            icon: "person.2.fill",
-            accent: .indigo,
-            installed: vm.hasClaude,
-            readyBadge: "当前账号 \(vm.current)"
-        ) {
-            slotButton(
-                title: "账号 A",
-                subtitle: claudeSlotSubtitle(for: "A"),
-                highlighted: vm.current == "A",
-                enabled: active
-            ) { vm.switchTo("A") }
-            slotButton(
-                title: "账号 B",
-                subtitle: claudeSlotSubtitle(for: "B"),
-                highlighted: vm.current == "B",
-                enabled: active
-            ) { vm.switchTo("B") }
-        }
-    }
-
-    var antigravityCard: some View {
-        let active = vm.canLaunch && vm.hasAntigravity
-        let slotASubtitle: String = {
-            if !vm.hasAntigravity { return "未安装" }
-            if !vm.canLaunch { return vm.phase == .checking ? "待检查" : "不可用" }
-            return "启动"
-        }()
-        return appCard(
-            title: "Antigravity",
-            icon: "sparkles",
-            accent: .purple,
-            installed: vm.hasAntigravity,
-            readyBadge: "当前账号 A"
-        ) {
-            slotButton(
-                title: "账号 A",
-                subtitle: slotASubtitle,
-                highlighted: true,
-                enabled: active
-            ) { vm.launchAntigravity() }
-            slotButton(
-                title: "账号 B",
-                subtitle: "开发中",
-                highlighted: false,
-                enabled: false
-            ) {}
-        }
-    }
-
-    var retryCard: some View {
-        VStack(spacing: 10) {
-            if vm.phase == .fixing {
-                HStack(spacing: 8) {
-                    ProgressView().scaleEffect(0.7)
-                    Text(vm.banner).font(.callout).foregroundColor(.white.opacity(0.85))
-                }
+    private func launcherRow<Actions: View>(_ name: String, path: String?, installed: Bool, subtitle: String,
+                                           @ViewBuilder actions: () -> Actions) -> some View {
+        HStack(spacing: 12) {
+            if installed, let path {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: 42, height: 42)
             } else {
-                if !vm.banner.isEmpty {
-                    Text(vm.banner).font(.callout).foregroundColor(.red.opacity(0.95)).multilineTextAlignment(.center)
-                }
-                Text("存在未通过项，可一键修复或手动处理后重试").font(.caption).foregroundColor(.white.opacity(0.6))
-                HStack(spacing: 10) {
-                    Button { vm.fixAll() } label: {
-                        Label("一键修复", systemImage: "wand.and.stars")
-                            .font(.callout.bold())
-                            .padding(.horizontal, 18).padding(.vertical, 8)
-                            .background(LinearGradient(colors: [Color.indigo, Color.purple], startPoint: .leading, endPoint: .trailing))
-                            .foregroundColor(.white)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    Button { vm.refresh() } label: {
-                        Label("重新检查", systemImage: "arrow.clockwise")
-                            .font(.callout.bold())
-                            .padding(.horizontal, 18).padding(.vertical, 8)
-                            .background(Color.white.opacity(0.1))
-                            .foregroundColor(.white)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
+                Image(systemName: "app.dashed").font(.title).frame(width: 42, height: 42).foregroundStyle(muted)
             }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(12)
-        .background(Color.white.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.red.opacity(0.25)))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name).font(.system(size: 15, weight: .semibold))
+                Text(installed ? subtitle : "未安装").font(.caption).foregroundStyle(muted)
+            }
+            Spacer(minLength: 2)
+            HStack(spacing: 7) { actions() }
+        }.padding(.horizontal, 16).frame(height: 76)
     }
 
-    var footer: some View {
-        VStack(spacing: 4) {
-            if !vm.toast.isEmpty {
-                HStack(spacing: 6) {
-                    if vm.phase == .switching {
-                        ProgressView().scaleEffect(0.55).frame(width: 14, height: 14)
-                        Text(vm.toast).font(.caption).foregroundColor(.white.opacity(0.85))
-                    } else {
-                        Image(systemName: "checkmark.circle.fill").font(.caption).foregroundColor(.green)
-                        Text(vm.toast).font(.caption.bold()).foregroundColor(.green)
-                    }
-                }
-                if !vm.note.isEmpty {
-                    Text(vm.note)
-                        .font(.caption2)
-                        .foregroundColor(.yellow.opacity(0.9))
-                        .multilineTextAlignment(.center)
-                }
-            } else {
-                HStack {
-                    Image(systemName: "lock.shield").font(.caption2)
-                    Text("任何一项检查不过，都不会启动应用").font(.caption2)
-                }
-                .foregroundColor(.white.opacity(0.35))
+    private func actionButton(_ label: String, active: Bool, primary: Bool, arrow: Bool = false,
+                              action: @escaping () -> Void) -> some View {
+        let enabled = active && vm.canLaunch
+        return Button(action: action) {
+            HStack(spacing: 5) {
+                Text(label)
+                if arrow { Image(systemName: "arrow.up.right").font(.caption.bold()) }
             }
-        }
+            .font(.system(size: 13, weight: .semibold)).frame(width: arrow ? 83 : 66, height: 32)
+            .foregroundStyle(!enabled ? Color.white.opacity(0.39) : (primary ? ink : Color.white))
+            .background(primary && enabled ? mint : Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!enabled)
     }
 }
-
-// MARK: - 公告页
 
 struct NoticeView: View {
     @Environment(\.dismiss) private var dismiss
-
-    let sections: [(String, String)] = [
-        ("Full-Tunnel 全流量接管", "基于 TUN 虚拟网卡的内核级流量劫持，配合 Fake-IP DNS 解析机制，包括 UDP 在内的全部出站流量在网络栈底层被强制路由至加密隧道，应用层无法旁路。"),
-        ("Environment Audit 环境一致性审计", "每次启动前执行 14 项环境指纹审计：Egress IP 归属地与 ASN 属性、时区与 Geo-location 一致性、Locale、IPv6 双栈旁路、DNS Leak、WebRTC/STUN 多节点交叉探测等。任一指标不达标即 Block-on-Fail，杜绝带病启动。"),
-        ("Kill-Switch 断网急停", "常驻守护进程以 10 秒周期巡检隧道健康度，隧道中断即刻终止受保护进程（Claude / Antigravity），将裸连窗口压缩到秒级。进程级急停，非防火墙级保证，边界详见 SECURITY.md。"),
-        ("Pinned Routing 域名置顶路由", "目标服务全家族域名及其生态依赖（Turnstile 人机验证、Telemetry 遥测、Payment 支付、Support 组件）置顶锁定代理路由，优先级高于任何第三方分流规则集，免疫规则库误判。"),
-        ("Session Isolation 会话隔离快照", "多账号采用完整快照隔离：各账号持有独立的 Device Fingerprint、OAuth Credential 与本地状态，切换即物理交换数据卷，账号间零交叉污染。"),
-        ("Drift Self-Healing 配置漂移自愈", "针对系统时区漂移、代理组件升级导致的配置重置等常见问题，内置 Watchdog 周期性校验并自动回滚至基线状态，全程留痕、可审计。"),
-        ("Anti-Tracking 反追踪卫生", "验证链接（Magic Link）闭环于受保护环境内打开；邮件追踪像素（Tracking Pixel）经由邮箱服务商代理层屏蔽；全程固定单一住宅出口，不产生 Geo 跳变。"),
-    ]
-
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color(red: 0.07, green: 0.08, blue: 0.13), Color(red: 0.10, green: 0.07, blue: 0.16)],
-                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            VStack(spacing: 0) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("安全防护体系公告").font(.title3.bold()).foregroundColor(.white)
-                        Text("Security Architecture Bulletin").font(.caption).foregroundColor(.white.opacity(0.5))
-                    }
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill").font(.title2).foregroundColor(.white.opacity(0.4))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(20)
-
-                ScrollView {
-                    VStack(spacing: 10) {
-                        Text("本产品面向对账号环境一致性有严格要求的专业用户，基于 Fail-Closed（故障即断）原则构建，针对目标平台的 Risk Control 体系提供全链路防护，确保本地真实出口在任何场景下零暴露。")
-                            .font(.callout)
-                            .foregroundColor(.white.opacity(0.75))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.bottom, 6)
-
-                        ForEach(Array(sections.enumerated()), id: \.offset) { idx, s in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("\(idx + 1). \(s.0)").font(.callout.bold()).foregroundColor(.indigo.opacity(1.3))
-                                Text(s.1).font(.caption).foregroundColor(.white.opacity(0.7)).lineSpacing(3)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(Color.white.opacity(0.05))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                        }
-
-                        Text("本防护体系基于对目标平台风控机制的持续逆向分析与实战经验迭代。")
-                            .font(.caption2)
-                            .foregroundColor(.white.opacity(0.35))
-                            .padding(.top, 8)
-                    }
-                    .padding(.horizontal, 20).padding(.bottom, 20)
-                }
-            }
-        }
-        .frame(width: 460, height: 620)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("使用说明").font(.title2.bold())
+            Text("启动前检查").font(.headline).foregroundStyle(mint)
+            Text("展开检查栏可查看各项结果。黄色表示提醒，红色或结果不完整时无法启动。环境变化后，请点右上角刷新。")
+            Text("应用与账号").font(.headline).foregroundStyle(mint)
+            Text("Claude 保留两个账号入口。ChatGPT 和 Antigravity 使用各自的桌面应用，不在这里切换账号。应用安装后可刷新识别。")
+            Text("保护范围").font(.headline).foregroundStyle(mint)
+            Text("检查仅反映检测时的环境。原有后台守护针对 Claude 和 Antigravity，不包括 ChatGPT。启动器不会验证 ChatGPT 服务是否可用。")
+            HStack { Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.defaultAction) }
+        }.padding(24).frame(width: 408).fixedSize(horizontal: false, vertical: true)
+            .background(ink).preferredColorScheme(.dark)
     }
 }
 
+#if !LAUNCHER_TEST
 // MARK: - App
 
 class AppDelegate: NSObject, NSApplicationDelegate {
@@ -665,3 +538,4 @@ struct WindowAccessor: NSViewRepresentable {
     }
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
+#endif
